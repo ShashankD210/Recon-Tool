@@ -65,6 +65,7 @@ except Exception:
 
 REQUEST_TIMEOUT = (5, 8)
 MAX_RESPONSE_BYTES = 256 * 1024
+MAX_CT_RESPONSE_BYTES = 2 * 1024 * 1024
 USER_AGENT = "PassiveReconToolkit/1.1 (+authorized-use-only)"
 
 # Common ports checked by the optional (opt-in) port scanner. This is a small,
@@ -234,14 +235,35 @@ def is_domain_or_subdomain(candidate, domain):
 
 
 def get_subdomains_crtsh(domain):
+    """Fetch CT results with redirects disabled and a strict response-size cap."""
     url = f"https://crt.sh/?q=%25.{domain}&output=json"
     try:
-        resp = requests.get(url, timeout=15, headers={"User-Agent": USER_AGENT})
-        resp.raise_for_status()
-        data = resp.json()
+        resp = requests.get(
+            url, timeout=15, headers={"User-Agent": USER_AGENT},
+            allow_redirects=False, stream=True,
+        )
+        try:
+            resp.raise_for_status()
+            chunks, total = [], 0
+            for chunk in resp.iter_content(chunk_size=16 * 1024):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_CT_RESPONSE_BYTES:
+                    raise ValueError("Certificate Transparency response exceeded size limit")
+                chunks.append(chunk)
+            data = json.loads(b"".join(chunks).decode("utf-8"))
+        finally:
+            resp.close()
+        if not isinstance(data, list):
+            raise ValueError("Certificate Transparency response must be a JSON array")
         subs = set()
         for entry in data:
+            if not isinstance(entry, dict):
+                continue
             name_value = entry.get("name_value", "")
+            if not isinstance(name_value, str):
+                continue
             for line in name_value.split("\n"):
                 candidate = line.strip().lower().rstrip(".")
                 if is_domain_or_subdomain(candidate, domain):
@@ -316,7 +338,7 @@ def get_well_known_files(host, schemes=None, port=None):
     result = {}
     schemes = schemes or ["https", "http"]
     for scheme in schemes:
-        netloc = f"{host}:{port}" if port else host
+        netloc = format_netloc(host, port)
         for path in ["/robots.txt", "/sitemap.xml", "/.well-known/security.txt"]:
             url = f"{scheme}://{netloc}{path}"
             try:
