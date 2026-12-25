@@ -154,7 +154,11 @@ docker run --rm --read-only --tmpfs /tmp --user 10001:10001 \
 
 The image runs as a non-root user. Do not bake secrets into the image; pass
 Shodan credentials at runtime using a secret manager or environment variable.
-Active scanning remains subject to the explicit authorization flag.
+Active scanning remains subject to the explicit authorization flag. Docker
+network isolation is deployment-specific: apply outbound allow-lists with your
+host firewall, orchestrator network policy, or a dedicated egress proxy. Do
+not use `--network none` for normal scans because passive lookups require
+outbound DNS and HTTPS access.
 
 ## Local dashboard (read-only)
 
@@ -196,7 +200,7 @@ Python code, not a sandbox; do not enable untrusted plugins.
 - `--history-db PATH` — selects the SQLite history database.
 - `--no-history` — disables scan-history persistence.
 
-## Development and security notes
+## Development, SBOM, and security notes
 
 Run the automated checks locally:
 
@@ -205,6 +209,16 @@ python -m pip install -r requirements-dev.txt
 python -m compileall -q recon_tool.py recon_history.py recon_dashboard.py recon_plugins.py tests
 python -m pytest -q
 ```
+
+The CI test matrix covers Python 3.10, 3.12, and 3.13. Python 3.13 is included
+as a compatibility check; the project's declared minimum remains Python 3.10.
+
+The monthly **Software bill of materials** workflow generates a CycloneDX JSON
+inventory for the direct Python runtime requirements and uploads it as a
+30-day GitHub Actions artifact. The SBOM is generated from `requirements.txt`;
+it is not a complete inventory of the Docker base image or operating system
+packages. The separate dependency-audit and container-scan workflows continue
+to perform vulnerability checks.
 
 The active scanner requires both `--scan-ports` and
 `--i-am-authorized`. The same authorization check is enforced by the Python
