@@ -99,7 +99,10 @@ def open_private_text_file(path):
     flags |= getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        else:
+            os.chmod(path, 0o600)
         return os.fdopen(fd, "w", encoding="utf-8")
     except Exception:
         os.close(fd)
