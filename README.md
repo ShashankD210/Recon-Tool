@@ -58,6 +58,15 @@ declared in `requirements.txt`. Install test tooling with
 `python -m pip install -r requirements-dev.txt` and run
 `python -m pytest -q`.
 
+Passive HTTP and well-known-file requests first resolve the target and reject
+loopback, link-local, unspecified, multicast, reserved, and other non-global
+addresses. Private IPv4/IPv6 HTTP targets are blocked by default and require
+`--allow-private-http-targets`. This is separate from
+`--allow-private-targets`, which applies only to active port scans. The DNS
+preflight checks all returned addresses, but it does not pin the later HTTP
+connection to those addresses; use this as an accidental-target safeguard,
+not as a complete defense against DNS rebinding.
+
 The HTTP checks do not follow redirects automatically and bound the amount of
 well-known-file content read. Certificate Transparency responses are also
 streamed with a 2 MiB cap; oversized or malformed responses are reported as
@@ -95,8 +104,11 @@ python3 recon_tool.py example.com
 # Active port scan (requires explicit authorization)
 python3 recon_tool.py 93.184.216.34 --scan-ports --i-am-authorized
 
-# Explicitly allow a private address on an authorized internal network
-python3 recon_tool.py 192.168.1.10 --scan-ports --i-am-authorized --allow-private-targets
+# Explicitly allow passive HTTP checks against an authorized private host
+python3 recon_tool.py https://192.168.1.10 --allow-private-http-targets
+
+# Explicitly allow a private address for an authorized active scan
+python3 recon_tool.py 192.168.1.10 --scan-ports --i-am-authorized --allow-private-targets --allow-private-http-targets
 ```
 
 If `--scan-ports` is supplied without `--i-am-authorized`, the tool refuses to
