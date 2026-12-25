@@ -205,3 +205,44 @@ class ShodanResponseHardeningTests(unittest.TestCase):
 
         self.assertIn("JSON object", result["error"])
         self.assertTrue(response.closed)
+
+
+
+class ActivePortScannerValidationTests(unittest.TestCase):
+    @patch("recon_tool.socket.socket")
+    def test_scanner_uses_ipv6_socket_and_endpoint(self, mocked_socket):
+        fake_socket = mocked_socket.return_value.__enter__.return_value
+        fake_socket.connect_ex.return_value = 0
+
+        result = recon_tool.scan_ports("2001:db8::1", ports={443: "HTTPS"})
+
+        self.assertEqual(result, {443: "HTTPS"})
+        mocked_socket.assert_called_once_with(recon_tool.socket.AF_INET6, recon_tool.socket.SOCK_STREAM)
+        self.assertEqual(fake_socket.connect_ex.call_args.args[0], ("2001:db8::1", 443, 0, 0))
+
+    def test_scanner_rejects_non_ip_and_invalid_limits(self):
+        cases = [
+            ("example.com", {}, 1.5, 10),
+            ("192.0.2.1", {0: "invalid"}, 1.5, 10),
+            ("192.0.2.1", {70000: "invalid"}, 1.5, 10),
+            ("192.0.2.1", {80: "HTTP"}, 0, 10),
+            ("192.0.2.1", {80: "HTTP"}, 31, 10),
+            ("192.0.2.1", {80: "HTTP"}, 1.5, 101),
+            ("192.0.2.1", {}, 1.5, 10),
+        ]
+        for ip, ports, timeout, workers in cases:
+            with self.subTest(ip=ip, ports=ports, timeout=timeout, workers=workers):
+                with self.assertRaises(ValueError):
+                    recon_tool.scan_ports(ip, ports=ports, timeout=timeout, max_workers=workers)
+
+    @patch("recon_tool.socket.socket")
+    def test_scanner_keeps_ipv4_socket_behavior(self, mocked_socket):
+        fake_socket = mocked_socket.return_value.__enter__.return_value
+        fake_socket.connect_ex.return_value = 0
+
+        self.assertEqual(
+            recon_tool.scan_ports("192.0.2.10", ports={80: "HTTP"}),
+            {80: "HTTP"},
+        )
+        mocked_socket.assert_called_once_with(recon_tool.socket.AF_INET, recon_tool.socket.SOCK_STREAM)
+        self.assertEqual(fake_socket.connect_ex.call_args.args[0], ("192.0.2.10", 80))
