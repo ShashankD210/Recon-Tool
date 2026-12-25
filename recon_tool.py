@@ -243,7 +243,7 @@ def get_subdomains_crtsh(domain):
             for line in name_value.split("\n"):
                 candidate = line.strip().lower().rstrip(".")
                 if is_domain_or_subdomain(candidate, domain):
-                    subs.add(candidate.lstrip("*."))
+                    subs.add(candidate[2:] if candidate.startswith("*.") else candidate)
         return sorted(subs)
     except Exception as e:
         return {"error": str(e)}
@@ -270,11 +270,21 @@ def resolve_subdomains(subdomains, max_workers=20):
 # ---------------------------------------------------------------------------
 # 4. HTTP header / tech fingerprint
 # ---------------------------------------------------------------------------
+def format_netloc(host, port=None):
+    """Format IPv6 literals correctly when building HTTP URLs."""
+    try:
+        parsed_ip = ipaddress.ip_address(host)
+        host = f"[{host}]" if parsed_ip.version == 6 else host
+    except ValueError:
+        pass
+    return f"{host}:{port}" if port else host
+
+
 def get_http_info(host, schemes=None, port=None):
     result = {}
     schemes = schemes or ["https", "http"]
     for scheme in schemes:
-        netloc = f"{host}:{port}" if port else host
+        netloc = format_netloc(host, port)
         url = f"{scheme}://{netloc}"
         try:
             resp = requests.get(
