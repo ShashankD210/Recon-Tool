@@ -7,9 +7,11 @@ are merged.
 
 ## Recommended GitHub ruleset
 
-In **Settings → Rules → Rulesets**, edit the active ruleset targeting
-`main` (currently named `DGTS`) and retain its existing deletion and
-non-fast-forward protections. Add the following rules:
+In **Settings → Rules → Rulesets**, leave the existing `DGTS` ruleset's
+current scope and protections intact unless you intentionally want to change
+them. The current `DGTS` ruleset applies to **all branches** (`~ALL`) and
+currently enforces deletion and non-fast-forward protections. Create a separate
+ruleset scoped specifically to `main` for the following additional rules:
 
 - Require a pull request before merging.
 - Require branches to be up to date before merging.
@@ -37,13 +39,13 @@ SBOM-generation job is the relevant pull-request gate.
 
 ## Current configuration and access limitation
 
-At the time this guide was added, the active `DGTS` ruleset was confirmed to
-enforce deletion and non-fast-forward restrictions. The repository integration
+The active `DGTS` ruleset was confirmed to apply to all branches and enforce
+deletions and non-fast-forward restrictions only. The repository integration
 used for this maintenance can read the ruleset, but GitHub denies it access to
 the branch-protection administration endpoint and it does not expose a
-ruleset-edit operation. Therefore, the additional rules above must be applied
-by a repository owner or administrator in GitHub Settings; this document
-does not claim that they are already enabled.
+ruleset-edit operation. Therefore, the additional `main`-specific rules above
+must be created by a repository owner or administrator in GitHub Settings;
+this document does not claim that they are already enabled.
 
 After configuring the ruleset, open a test pull request and confirm that the
 required status checks are selected and that merging is blocked until they
