@@ -209,14 +209,10 @@ class ShodanResponseHardeningTests(unittest.TestCase):
 
 
 class ActivePortScannerValidationTests(unittest.TestCase):
-    @patch("recon_tool.concurrent.futures.ThreadPoolExecutor")
     @patch("recon_tool.socket.socket")
-    def test_scanner_uses_ipv6_socket_and_endpoint(self, mocked_socket, mocked_pool):
-        import contextlib
+    def test_scanner_uses_ipv6_socket_and_endpoint(self, mocked_socket):
         fake_socket = mocked_socket.return_value.__enter__.return_value
         fake_socket.connect_ex.return_value = 0
-        executor = mocked_pool.return_value.__enter__.return_value
-        executor.map.return_value = [(443, True)]
 
         result = recon_tool.scan_ports("2001:db8::1", ports={443: "HTTPS"})
 
@@ -239,13 +235,10 @@ class ActivePortScannerValidationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     recon_tool.scan_ports(ip, ports=ports, timeout=timeout, max_workers=workers)
 
-    @patch("recon_tool.concurrent.futures.ThreadPoolExecutor")
     @patch("recon_tool.socket.socket")
-    def test_scanner_keeps_ipv4_socket_behavior(self, mocked_socket, mocked_pool):
+    def test_scanner_keeps_ipv4_socket_behavior(self, mocked_socket):
         fake_socket = mocked_socket.return_value.__enter__.return_value
         fake_socket.connect_ex.return_value = 0
-        executor = mocked_pool.return_value.__enter__.return_value
-        executor.map.return_value = [(80, True)]
 
         self.assertEqual(
             recon_tool.scan_ports("192.0.2.10", ports={80: "HTTP"}),
