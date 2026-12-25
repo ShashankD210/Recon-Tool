@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, dashboard-trusted-plugins]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -41,3 +41,5 @@ jobs:
           persist-credentials: false
       - name: Build Docker image
         run: docker build --tag recon-tool:ci .
+      - name: Smoke test runtime image
+        run: docker run --rm recon-tool:ci --help
