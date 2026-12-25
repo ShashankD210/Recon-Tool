@@ -89,6 +89,23 @@ def safe_filename(name):
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(name))
 
 
+def open_private_text_file(path):
+    """Open a report file with owner-only permissions from the outset.
+
+    O_NOFOLLOW is used where available so an unexpected symlink cannot redirect
+    report output to another file.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+
+
 def write_reports(report, json_path=None, html_path=None, output_dir=DEFAULT_OUTPUT_DIR):
     """Persist the full report as both JSON and HTML.
 
@@ -103,8 +120,7 @@ def write_reports(report, json_path=None, html_path=None, output_dir=DEFAULT_OUT
     html_path = html_path or os.path.join(output_dir, base + ".html")
 
     # Restrict report files to the current user where the platform supports it.
-    json_fd = os.open(json_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(json_fd, "w", encoding="utf-8") as f:
+    with open_private_text_file(json_path) as f:
         json.dump(report, f, indent=2, default=str)
     generate_html_report(report, html_path)
     try:
@@ -658,7 +674,7 @@ def generate_html_report(report, out_path):
 </body>
 </html>"""
 
-    with open(out_path, "w") as f:
+    with open_private_text_file(out_path) as f:
         f.write(html)
 
 
