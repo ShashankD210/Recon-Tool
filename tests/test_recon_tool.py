@@ -546,3 +546,94 @@ class PinnedHttpConnectionTests(unittest.TestCase):
         finally:
             session.close()
 
+
+
+
+class PinnedTlsIntegrationTests(unittest.TestCase):
+    def test_https_uses_original_sni_and_verifies_original_hostname(self):
+        import http.server
+        import ipaddress
+        import shutil
+        import ssl
+        import subprocess
+        import tempfile
+        import threading
+        from pathlib import Path
+        from unittest.mock import patch
+
+        openssl = shutil.which("openssl")
+        if not openssl:
+            self.skipTest("OpenSSL executable is unavailable")
+
+        with tempfile.TemporaryDirectory() as directory:
+            cert = Path(directory) / "server.crt"
+            key = Path(directory) / "server.key"
+            subprocess.run(
+                [
+                    openssl, "req", "-x509", "-newkey", "rsa:2048",
+                    "-nodes", "-keyout", str(key), "-out", str(cert),
+                    "-days", "1", "-subj", "/CN=example.test",
+                    "-addext", "subjectAltName=DNS:example.test",
+                ],
+                check=True, capture_output=True, text=True,
+            )
+
+            observed = {"sni": None, "host": None}
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def do_GET(self):
+                    observed["host"] = self.headers.get("Host")
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"ok")
+
+                def log_message(self, *_args):
+                    pass
+
+            server = http.server.ThreadingHTTPServer(
+                ("127.0.0.1", 0), Handler
+            )
+            server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_context.load_cert_chain(str(cert), str(key))
+            server_context.set_servername_callback(
+                lambda _sock, name, _context: observed.update(sni=name)
+            )
+            server.socket = server_context.wrap_socket(
+                server.socket, server_side=True
+            )
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+
+            session = None
+            response = None
+            try:
+                port = server.server_address[1]
+                # The production policy correctly rejects loopback. This test
+                # substitutes only the address-policy function so it can run a
+                # real local TLS server while exercising the actual pinned
+                # Requests/urllib3 transport and certificate verification.
+                with patch(
+                    "recon_tool.validate_destination_address",
+                    side_effect=lambda address, **_kwargs: ipaddress.ip_address(address),
+                ):
+                    session, response = recon_tool._pinned_get(
+                        f"https://example.test:{port}/health",
+                        "example.test",
+                        ["127.0.0.1"],
+                        verify=str(cert),
+                        timeout=(2, 2),
+                        allow_redirects=False,
+                    )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.content, b"ok")
+                self.assertEqual(observed["sni"], "example.test")
+                self.assertEqual(observed["host"], f"example.test:{port}")
+                self.assertFalse(session.trust_env)
+            finally:
+                if response is not None:
+                    response.close()
+                if session is not None:
+                    session.close()
+                server.shutdown()
+                server.server_close()
+                worker.join(timeout=2)
