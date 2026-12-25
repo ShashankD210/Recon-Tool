@@ -121,6 +121,11 @@ default. The report identifies newly discovered and no-longer-seen subdomains
 relative to the previous scan of the same target. Use `--history-db PATH` to
 choose another database or `--no-history` to disable persistence.
 
+The history database contains full report data and is created/restricted to
+owner-only permissions before SQLite opens it. Symlink database paths are
+rejected on platforms without a no-follow open flag. Keep the database on a
+trusted local filesystem and protect backups with the same permissions.
+
 A transparent heuristic exposure score is included in JSON/HTML output. It
 highlights observable configuration indicators and selected exposed services;
 it is **not** a vulnerability scan, exploitability assessment, or substitute
