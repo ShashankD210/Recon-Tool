@@ -448,17 +448,45 @@ def get_shodan_info(ip, api_key):
 # ---------------------------------------------------------------------------
 # 7. Opt-in active port scanner
 # ---------------------------------------------------------------------------
-def scan_ports(ip, ports=None, timeout=1.5, max_workers=50):
+def validate_scan_address(ip, allow_private=False):
+    """Reject non-public destinations unless private-network scanning is opted in."""
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError as exc:
+        raise ValueError("Port scanning requires a literal IPv4 or IPv6 address") from exc
+
+    # Classify IPv4-mapped IPv6 by its embedded IPv4 address as well.
+    classified = address.ipv4_mapped or address
+    if (classified.is_loopback or classified.is_link_local or
+            classified.is_unspecified or classified.is_multicast or
+            classified.is_reserved):
+        raise ValueError(
+            "Port scanning is blocked for loopback, link-local, unspecified, "
+            "multicast, and reserved addresses"
+        )
+    if classified.is_private:
+        if allow_private:
+            return address
+        raise ValueError(
+            "Private-network port scanning is disabled by default; "
+            "use --allow-private-targets only for an explicitly authorized network"
+        )
+    if not classified.is_global:
+        raise ValueError(
+            "Port scanning is blocked for non-global addresses that are not "
+            "eligible private-network targets"
+        )
+    return address
+
+
+def scan_ports(ip, ports=None, timeout=1.5, max_workers=50, allow_private=False):
     """
     Active TCP connect scan against a small set of common ports.
     This is ACTIVE reconnaissance (unlike everything else in this script) —
     it directly touches the target host. Only enabled via --scan-ports and
     requires the --i-am-authorized flag as a deliberate confirmation step.
     """
-    try:
-        address = ipaddress.ip_address(ip)
-    except ValueError as exc:
-        raise ValueError("Port scanning requires a literal IPv4 or IPv6 address") from exc
+    address = validate_scan_address(ip, allow_private=allow_private)
 
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30:
         raise ValueError("Port scan timeout must be greater than 0 and at most 30 seconds")
@@ -605,7 +633,7 @@ def generate_html_report(report, out_path):
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False):
+def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False, allow_private_targets=False):
     target = normalize_target(target)
     if do_port_scan and not authorized:
         raise ValueError("Active port scanning requires explicit authorization confirmation")
@@ -671,12 +699,14 @@ def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False):
     report["well_known_files"] = get_well_known_files(host, schemes=schemes, port=target["port"])
     print(json.dumps(report["well_known_files"], indent=2, default=str))
 
-    # Resolve the primary IP once, reused by Shodan lookup and port scan
+    # Resolve the primary IP once, reused by Shodan lookup and port scan.
+    # Keep all A/AAAA answers so active scans can reject mixed or unsafe DNS sets.
     primary_ip = host if is_ip else None
-    if not primary_ip:
-        addresses = report["dns"].get("A") or report["dns"].get("AAAA") or []
-        if addresses:
-            primary_ip = addresses[0]
+    resolved_addresses = [host] if is_ip else (
+        list(report["dns"].get("A") or []) + list(report["dns"].get("AAAA") or [])
+    )
+    if not primary_ip and resolved_addresses:
+        primary_ip = resolved_addresses[0]
 
     if shodan_key and primary_ip:
         banner(f"SHODAN — {primary_ip}")
@@ -684,9 +714,12 @@ def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False):
         print(json.dumps(report["shodan"], indent=2, default=str))
 
     if do_port_scan and primary_ip:
+        # Refuse the entire DNS answer set if any address is unsafe.
+        for candidate_ip in resolved_addresses:
+            validate_scan_address(candidate_ip, allow_private=allow_private_targets)
         banner(f"ACTIVE PORT SCAN — {primary_ip}")
         print(f"Scanning {len(COMMON_PORTS)} common ports on {primary_ip}...")
-        open_ports = scan_ports(primary_ip)
+        open_ports = scan_ports(primary_ip, allow_private=allow_private_targets)
         report["port_scan"] = open_ports
         if open_ports:
             for port, svc in sorted(open_ports.items()):
@@ -722,12 +755,18 @@ def main():
         "--i-am-authorized", action="store_true",
         help="Confirms you own or are explicitly authorized to actively scan this target",
     )
+    parser.add_argument(
+        "--allow-private-targets", action="store_true",
+        help="Additionally permits private-network scan targets (requires both other active-scan flags)",
+    )
     args = parser.parse_args()
 
     print("Passive Recon Toolkit — for use only on assets you own or are")
     print("explicitly authorized to test.\n")
 
     do_port_scan = False
+    if args.allow_private_targets and not args.scan_ports:
+        parser.error("--allow-private-targets is meaningful only with --scan-ports")
     if args.scan_ports:
         if not args.i_am_authorized:
             print(
@@ -744,6 +783,7 @@ def main():
         report = run_recon(
             args.target, shodan_key=args.shodan_key,
             do_port_scan=do_port_scan, authorized=args.i_am_authorized,
+            allow_private_targets=args.allow_private_targets,
         )
     except ValueError as exc:
         parser.error(str(exc))
