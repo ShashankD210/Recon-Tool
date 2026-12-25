@@ -238,6 +238,10 @@ The active scanner requires both `--scan-ports` and
 API when `run_recon(..., do_port_scan=True)` is called programmatically.
 Only use the tool on assets you own or have explicit permission to assess.
 
+## Deployment network security and image signing
+
+See [`.github/DEPLOYMENT_SECURITY.md`](.github/DEPLOYMENT_SECURITY.md) for a least-privilege outbound network policy, inbound/runtime hardening guidance, and the prerequisites for Cosign image signing and image-level provenance. These controls must be applied in the actual deployment environment; the repository does not manage host or orchestrator firewall rules. Image signing is deferred until a registry publishing workflow exists.
+
 ## File notes
 
 - Known environment caveat: on systems with a mismatched `pyOpenSSL` /
