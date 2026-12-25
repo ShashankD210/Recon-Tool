@@ -320,3 +320,75 @@ class ActiveScanAddressPolicyTests(unittest.TestCase):
         mocked_scan.assert_called_once_with(
             "192.168.1.5", allow_private=True
         )
+
+
+
+class PassiveHttpAddressPolicyTests(unittest.TestCase):
+    @patch("recon_tool.socket.getaddrinfo")
+    def test_public_dns_answers_are_allowed(self, mocked_resolve):
+        mocked_resolve.return_value = [
+            (recon_tool.socket.AF_INET, recon_tool.socket.SOCK_STREAM, 6, "",
+             ("8.8.8.8", 0)),
+            (recon_tool.socket.AF_INET6, recon_tool.socket.SOCK_STREAM, 6, "",
+             ("2001:4860:4860::8888", 0, 0, 0)),
+        ]
+        self.assertEqual(
+            recon_tool.validate_http_target("example.com"),
+            ["2001:4860:4860::8888", "8.8.8.8"],
+        )
+
+    @patch("recon_tool.socket.getaddrinfo")
+    def test_mixed_public_and_private_dns_answers_are_rejected(self, mocked_resolve):
+        mocked_resolve.return_value = [
+            (recon_tool.socket.AF_INET, recon_tool.socket.SOCK_STREAM, 6, "",
+             ("8.8.8.8", 0)),
+            (recon_tool.socket.AF_INET, recon_tool.socket.SOCK_STREAM, 6, "",
+             ("192.168.1.20", 0)),
+        ]
+        with self.assertRaisesRegex(ValueError, "Private-network"):
+            recon_tool.validate_http_target("example.com")
+
+    @patch("recon_tool.socket.getaddrinfo")
+    def test_loopback_and_link_local_are_rejected_even_with_private_opt_in(self, mocked_resolve):
+        for address in ("127.0.0.1", "169.254.1.1", "::1", "fe80::1"):
+            with self.subTest(address=address):
+                mocked_resolve.return_value = [
+                    (recon_tool.socket.AF_INET, recon_tool.socket.SOCK_STREAM, 6, "",
+                     (address, 0)),
+                ]
+                with self.assertRaises(ValueError):
+                    recon_tool.validate_http_target("example.com", allow_private=True)
+
+    @patch("recon_tool.socket.getaddrinfo")
+    def test_private_http_target_requires_explicit_opt_in(self, mocked_resolve):
+        mocked_resolve.return_value = [
+            (recon_tool.socket.AF_INET, recon_tool.socket.SOCK_STREAM, 6, "",
+             ("10.20.30.40", 0)),
+        ]
+        with self.assertRaisesRegex(ValueError, "Private-network"):
+            recon_tool.validate_http_target("internal.example")
+        self.assertEqual(
+            recon_tool.validate_http_target("internal.example", allow_private=True),
+            ["10.20.30.40"],
+        )
+
+    def test_literal_private_target_requires_opt_in(self):
+        with self.assertRaisesRegex(ValueError, "Private-network"):
+            recon_tool.validate_http_target("192.168.1.10")
+        self.assertEqual(
+            recon_tool.validate_http_target("192.168.1.10", allow_private=True),
+            ["192.168.1.10"],
+        )
+
+    @patch("recon_tool.get_well_known_files")
+    @patch("recon_tool.get_http_info")
+    @patch("recon_tool.socket.getaddrinfo")
+    @patch("recon_tool.get_whois", return_value={})
+    @patch("recon_tool.get_reverse_dns", return_value=None)
+    def test_loopback_ip_skips_all_http_requests(
+        self, _reverse, _whois, _resolve, mocked_http, mocked_files
+    ):
+        report = recon_tool.run_recon("127.0.0.1")
+        mocked_http.assert_not_called()
+        mocked_files.assert_not_called()
+        self.assertIn("blocked", report["http"]["https"]["error"].lower())
