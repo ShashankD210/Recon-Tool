@@ -26,10 +26,8 @@ explicit `--i-am-authorized` flag.
 
 ## Requirements
 
-- Python 3.8+
-- `requests` (required)
-- `python-whois` (optional — WHOIS)
-- `dnspython` (optional — DNS enumeration)
+- Python 3.10+
+- Dependencies listed in `requirements.txt` (`requests` required; WHOIS and DNS support are optional at runtime)
 
 ## Installation
 
@@ -40,16 +38,24 @@ environment created inside the folder:
 cd recon_toolkit
 python3 -m venv .venv
 source .venv/bin/activate
-pip install requests python-whois dnspython
+python -m pip install -r requirements.txt
 ```
 
 Then run the tool with the activated venv (`./recon_tool.py` or `python
 recon_tool.py ...`). Running with the system `python3` will report the optional
 dependencies as "not installed".
 
-`requests` is required. `python-whois` and `dnspython` are optional; the tool
-reports a clear message instead of crashing if they are missing. The tool
-gracefully degrades when an optional dependency fails to import for any reason.
+`requests` is required. `python-whois` and `dnspython` are optional at runtime;
+the tool reports a clear message if either is unavailable. Dependencies are
+declared in `requirements.txt`. Install test tooling with
+`python -m pip install -r requirements-dev.txt` and run
+`python -m pytest -q`.
+
+The HTTP checks do not follow redirects automatically and bound the amount of
+well-known-file content read. Redirect destinations are reported for manual
+review rather than contacted automatically. Report files are created with
+owner-only permissions where supported and are excluded from Git by
+`.gitignore`.
 
 ## Usage
 
@@ -73,8 +79,9 @@ python3 recon_tool.py http://example.com:8080
 # Save full report as JSON and HTML
 python3 recon_tool.py example.com --json report.json --html report.html
 
-# Enrich the primary IP with Shodan data
-python3 recon_tool.py example.com --shodan-key YOUR_KEY
+# Enrich the primary IP with Shodan data (avoid putting secrets in shell history)
+export SHODAN_API_KEY="YOUR_KEY"
+python3 recon_tool.py example.com
 
 # Active port scan (requires explicit authorization)
 python3 recon_tool.py 93.184.216.34 --scan-ports --i-am-authorized
@@ -87,6 +94,21 @@ run the active scan and exits.
 
 - `--json FILE` — writes the full structured report as JSON.
 - `--html FILE` — writes a formatted, styled HTML report.
+
+## Development and security notes
+
+Run the automated checks locally:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m compileall -q recon_tool.py tests
+python -m pytest -q
+```
+
+The active scanner requires both `--scan-ports` and
+`--i-am-authorized`. The same authorization check is enforced by the Python
+API when `run_recon(..., do_port_scan=True)` is called programmatically.
+Only use the tool on assets you own or have explicit permission to assess.
 
 ## File notes
 
