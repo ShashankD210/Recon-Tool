@@ -39,13 +39,13 @@ SBOM-generation job is the relevant pull-request gate.
 
 ## Current configuration and access limitation
 
-At the time this guide was added, the active `DGTS` ruleset was confirmed to
-enforce deletion and non-fast-forward restrictions. The repository integration
+The active `DGTS` ruleset was confirmed to apply to all branches and enforce
+deletions and non-fast-forward restrictions only. The repository integration
 used for this maintenance can read the ruleset, but GitHub denies it access to
 the branch-protection administration endpoint and it does not expose a
-ruleset-edit operation. Therefore, the additional rules above must be applied
-by a repository owner or administrator in GitHub Settings; this document
-does not claim that they are already enabled.
+ruleset-edit operation. Therefore, the additional `main`-specific rules above
+must be created by a repository owner or administrator in GitHub Settings;
+this document does not claim that they are already enabled.
 
 After configuring the ruleset, open a test pull request and confirm that the
 required status checks are selected and that merging is blocked until they
