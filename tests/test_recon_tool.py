@@ -131,3 +131,77 @@ class BoundedNetworkInputTests(unittest.TestCase):
             mocked_get.call_args_list[0].args[0],
             "https://[2001:db8::1]/robots.txt",
         )
+
+
+class ShodanResponseHardeningTests(unittest.TestCase):
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, chunks):
+            self.chunks = chunks
+            self.closed = False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size=1):
+            return iter(self.chunks)
+
+        def close(self):
+            self.closed = True
+
+    @patch("recon_tool.requests.get")
+    def test_shodan_lookup_is_bounded_and_validates_response(self, mocked_get):
+        import json
+        payload = json.dumps({
+            "org": "Example", "ports": [80, "443", 22],
+            "hostnames": ["example.com", 123], "vulns": ["CVE-2024-0001"],
+            "data": [{"port": 443, "product": "https"}, "invalid"],
+        }).encode()
+        response = self.FakeResponse([payload])
+        mocked_get.return_value = response
+
+        result = recon_tool.get_shodan_info("192.0.2.1", "secret-key")
+
+        self.assertEqual(result["ports"], [80, 22])
+        self.assertEqual(result["hostnames"], ["example.com"])
+        self.assertEqual(len(result["services"]), 1)
+        self.assertTrue(response.closed)
+        kwargs = mocked_get.call_args.kwargs
+        self.assertEqual(kwargs["params"], {"key": "secret-key"})
+        self.assertFalse(kwargs["allow_redirects"])
+        self.assertTrue(kwargs["stream"])
+
+    @patch("recon_tool.requests.get")
+    def test_shodan_lookup_rejects_oversized_response(self, mocked_get):
+        response = self.FakeResponse([
+            b"x" * (recon_tool.MAX_SHODAN_RESPONSE_BYTES + 1)
+        ])
+        mocked_get.return_value = response
+
+        result = recon_tool.get_shodan_info("192.0.2.1", "secret-key")
+
+        self.assertIn("exceeded size limit", result["error"])
+        self.assertTrue(response.closed)
+
+    @patch("recon_tool.requests.get")
+    def test_shodan_request_errors_do_not_expose_api_key(self, mocked_get):
+        import requests
+        mocked_get.side_effect = requests.ConnectionError(
+            "failed https://api.shodan.io/?key=secret-key"
+        )
+
+        result = recon_tool.get_shodan_info("192.0.2.1", "secret-key")
+
+        self.assertNotIn("secret-key", result["error"])
+        self.assertIn("ConnectionError", result["error"])
+
+    @patch("recon_tool.requests.get")
+    def test_shodan_rejects_non_object_json(self, mocked_get):
+        response = self.FakeResponse([b'["unexpected"]'])
+        mocked_get.return_value = response
+
+        result = recon_tool.get_shodan_info("192.0.2.1", "secret-key")
+
+        self.assertIn("JSON object", result["error"])
+        self.assertTrue(response.closed)
