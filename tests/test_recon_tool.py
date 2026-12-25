@@ -72,3 +72,62 @@ class HistoryAndAssessmentTests(unittest.TestCase):
         result = assess_report({})
         self.assertEqual(result["band"], "low")
         self.assertGreater(result["score"], 0)
+
+
+class BoundedNetworkInputTests(unittest.TestCase):
+    class FakeResponse:
+        status_code = 200
+        headers = {}
+        encoding = "utf-8"
+
+        def __init__(self, chunks):
+            self.chunks = chunks
+            self.closed = False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size=1):
+            return iter(self.chunks)
+
+        def close(self):
+            self.closed = True
+
+    @patch("recon_tool.requests.get")
+    def test_ct_lookup_caps_response_and_disables_redirects(self, mocked_get):
+        import json
+        payload = json.dumps([
+            {"name_value": "www.example.com\n*.example.com"},
+            {"name_value": "notexample.com"},
+        ]).encode()
+        response = self.FakeResponse([payload])
+        mocked_get.return_value = response
+
+        self.assertEqual(
+            recon_tool.get_subdomains_crtsh("example.com"),
+            ["example.com", "www.example.com"],
+        )
+        self.assertTrue(response.closed)
+        self.assertFalse(mocked_get.call_args.kwargs["allow_redirects"])
+        self.assertTrue(mocked_get.call_args.kwargs["stream"])
+
+    @patch("recon_tool.requests.get")
+    def test_ct_lookup_rejects_oversized_response(self, mocked_get):
+        response = self.FakeResponse([b"x" * (recon_tool.MAX_CT_RESPONSE_BYTES + 1)])
+        mocked_get.return_value = response
+
+        result = recon_tool.get_subdomains_crtsh("example.com")
+        self.assertIn("exceeded size limit", result["error"])
+        self.assertTrue(response.closed)
+
+    @patch("recon_tool.requests.get")
+    def test_well_known_requests_bracket_ipv6_literals(self, mocked_get):
+        response = self.FakeResponse([])
+        response.status_code = 404
+        mocked_get.return_value = response
+
+        recon_tool.get_well_known_files("2001:db8::1", schemes=["https"])
+        self.assertEqual(
+            mocked_get.call_args_list[0].args[0],
+            "https://[2001:db8::1]/robots.txt",
+        )
