@@ -315,6 +315,69 @@ def resolve_subdomains(subdomains, max_workers=20):
 # ---------------------------------------------------------------------------
 # 4. HTTP header / tech fingerprint
 # ---------------------------------------------------------------------------
+class _PinnedTLSAdapter(requests.adapters.HTTPAdapter):
+    """TLS adapter that connects to a pinned IP but authenticates the DNS name."""
+
+    def __init__(self, hostname):
+        self.hostname = hostname
+        super().__init__()
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        # urllib3 uses server_hostname for SNI and assert_hostname for certificate
+        # hostname verification. The URL itself contains only the validated IP.
+        pool_kwargs["server_hostname"] = self.hostname
+        pool_kwargs["assert_hostname"] = self.hostname
+        return super().init_poolmanager(
+            connections, maxsize, block=block, **pool_kwargs
+        )
+
+
+def _pinned_get(url, hostname, addresses, allow_private=False, **kwargs):
+    """GET a URL using only prevalidated IPs, without a second DNS lookup.
+
+    The URL is rewritten to a validated literal address. HTTP Host and TLS
+    SNI/certificate verification continue to use the original hostname.
+    Environment proxies are disabled so an external proxy cannot resolve the
+    hostname independently and bypass the address pin.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Pinned HTTP requests require an HTTP(S) URL")
+    candidates = list(addresses or [])
+    if not candidates:
+        candidates = validate_http_target(hostname, allow_private=allow_private)
+    if not candidates:
+        raise ValueError("HTTP target did not resolve to a validated IP address")
+
+    last_error = None
+    for candidate in candidates:
+        address = validate_destination_address(
+            candidate, allow_private=allow_private, activity="HTTP requests"
+        )
+        ip_netloc = format_netloc(address.compressed, parsed.port)
+        pinned_url = urllib.parse.urlunsplit((
+            parsed.scheme, ip_netloc, parsed.path, parsed.query, parsed.fragment
+        ))
+        host_header = format_netloc(hostname, parsed.port)
+        session = requests.Session()
+        session.trust_env = False
+        if parsed.scheme == "https":
+            session.mount("https://", _PinnedTLSAdapter(hostname))
+        request_headers = dict(kwargs.pop("headers", {}) or {})
+        request_headers["Host"] = host_header
+        try:
+            response = session.get(
+                pinned_url, headers=request_headers, **kwargs
+            )
+            return session, response
+        except requests.RequestException as exc:
+            last_error = exc
+            session.close()
+    if last_error is not None:
+        raise last_error
+    raise requests.ConnectionError("No validated HTTP destination was available")
+
+
 def format_netloc(host, port=None):
     """Format IPv6 literals correctly when building HTTP URLs."""
     try:
@@ -325,21 +388,28 @@ def format_netloc(host, port=None):
     return f"{host}:{port}" if port else host
 
 
-def get_http_info(host, schemes=None, port=None):
+def get_http_info(host, schemes=None, port=None, addresses=None,
+                  allow_private=False):
     result = {}
     schemes = schemes or ["https", "http"]
+    addresses = addresses or validate_http_target(
+        host, allow_private=allow_private
+    )
     for scheme in schemes:
         netloc = format_netloc(host, port)
         url = f"{scheme}://{netloc}"
+        session = None
+        resp = None
         try:
-            resp = requests.get(
-                url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT},
+            session, resp = _pinned_get(
+                url, host, addresses, allow_private=allow_private,
+                timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT},
                 allow_redirects=False, stream=True,
             )
             try:
                 result[scheme] = {
                     "status_code": resp.status_code,
-                    "final_url": resp.url,
+                    "final_url": url,
                     "redirect_location": resp.headers.get("Location"),
                     "server": resp.headers.get("Server"),
                     "powered_by": resp.headers.get("X-Powered-By"),
@@ -349,23 +419,32 @@ def get_http_info(host, schemes=None, port=None):
                 resp.close()
         except Exception as e:
             result[scheme] = {"error": str(e)}
+        finally:
+            if session is not None:
+                session.close()
     return result
 
 
 # ---------------------------------------------------------------------------
 # 5. robots.txt / sitemap.xml
 # ---------------------------------------------------------------------------
-def get_well_known_files(host, schemes=None, port=None):
+def get_well_known_files(host, schemes=None, port=None, addresses=None,
+                         allow_private=False):
     result = {}
     schemes = schemes or ["https", "http"]
+    addresses = addresses or validate_http_target(
+        host, allow_private=allow_private
+    )
     for scheme in schemes:
         netloc = format_netloc(host, port)
         for path in ["/robots.txt", "/sitemap.xml", "/.well-known/security.txt"]:
             url = f"{scheme}://{netloc}{path}"
+            session = None
+            resp = None
             try:
-                resp = requests.get(
-                    url, timeout=REQUEST_TIMEOUT,
-                    headers={"User-Agent": USER_AGENT},
+                session, resp = _pinned_get(
+                    url, host, addresses, allow_private=allow_private,
+                    timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT},
                     allow_redirects=False, stream=True,
                 )
                 try:
@@ -392,7 +471,10 @@ def get_well_known_files(host, schemes=None, port=None):
                 finally:
                     resp.close()
             except Exception as e:
-                result[path] = {"error": str(e)}
+                result[f"{scheme}:{path}"] = {"error": str(e)}
+            finally:
+                if session is not None:
+                    session.close()
     return result
 
 
@@ -506,11 +588,10 @@ def validate_scan_address(ip, allow_private=False):
 
 
 def validate_http_target(host, allow_private=False):
-    """Resolve and validate every address before making passive HTTP requests.
+    """Resolve once and validate every address for pinned passive HTTP requests.
 
-    Requests do not follow redirects. This preflight prevents accidental access
-    to known non-public DNS answers; as with any separate DNS preflight, it does
-    not pin the subsequent HTTP connection to the validated address.
+    Callers must pass the returned addresses to _pinned_get so the HTTP
+    connection cannot perform a second DNS lookup.
     """
     try:
         literal = ipaddress.ip_address(host)
@@ -742,9 +823,16 @@ def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False, all
         print("Subdomain discovery via Certificate Transparency is skipped for IP targets.")
 
     banner(f"HTTP HEADERS / FINGERPRINT — {host}")
+    http_addresses = None
     try:
-        validate_http_target(host, allow_private=allow_private_http_targets)
-        report["http"] = get_http_info(host, schemes=schemes, port=target["port"])
+        http_addresses = validate_http_target(
+            host, allow_private=allow_private_http_targets
+        )
+        report["http"] = get_http_info(
+            host, schemes=schemes, port=target["port"],
+            addresses=http_addresses,
+            allow_private=allow_private_http_targets,
+        )
     except ValueError as exc:
         report["http"] = {
             scheme: {"error": "HTTP request blocked: {}".format(exc)}
@@ -765,7 +853,9 @@ def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False, all
         }
     else:
         report["well_known_files"] = get_well_known_files(
-            host, schemes=schemes, port=target["port"]
+            host, schemes=schemes, port=target["port"],
+            addresses=http_addresses,
+            allow_private=allow_private_http_targets,
         )
     print(json.dumps(report["well_known_files"], indent=2, default=str))
 
