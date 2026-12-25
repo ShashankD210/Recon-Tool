@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, security-hardening]
+    branches: [main, security-hardening, intelligence-and-reporting]
   pull_request:
   workflow_dispatch:
 
@@ -27,6 +27,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
       - name: Compile
-        run: python -m compileall -q recon_tool.py tests
+        run: python -m compileall -q recon_tool.py recon_history.py tests
       - name: Run tests
         run: python -m pytest -q
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build --tag recon-tool:ci .
