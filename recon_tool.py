@@ -349,6 +349,7 @@ def _pinned_get(url, hostname, addresses, allow_private=False, **kwargs):
     if not candidates:
         raise ValueError("HTTP target did not resolve to a validated IP address")
 
+    base_headers = dict(kwargs.get("headers", {}) or {})
     last_error = None
     for candidate in candidates:
         address = validate_destination_address(
@@ -363,7 +364,7 @@ def _pinned_get(url, hostname, addresses, allow_private=False, **kwargs):
         session.trust_env = False
         if parsed.scheme == "https":
             session.mount("https://", _PinnedTLSAdapter(hostname))
-        request_headers = dict(kwargs.pop("headers", {}) or {})
+        request_headers = dict(base_headers)
         request_headers["Host"] = host_header
         try:
             response = session.get(
