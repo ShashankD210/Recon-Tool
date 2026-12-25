@@ -7,9 +7,11 @@ are merged.
 
 ## Recommended GitHub ruleset
 
-In **Settings → Rules → Rulesets**, edit the active ruleset targeting
-`main` (currently named `DGTS`) and retain its existing deletion and
-non-fast-forward protections. Add the following rules:
+In **Settings → Rules → Rulesets**, leave the existing `DGTS` ruleset's
+current scope and protections intact unless you intentionally want to change
+them. The current `DGTS` ruleset applies to **all branches** (`~ALL`) and
+currently enforces deletion and non-fast-forward protections. Create a separate
+ruleset scoped specifically to `main` for the following additional rules:
 
 - Require a pull request before merging.
 - Require branches to be up to date before merging.
