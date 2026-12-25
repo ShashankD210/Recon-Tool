@@ -27,7 +27,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
       - name: Compile
-        run: python -m compileall -q recon_tool.py recon_history.py tests
+        run: python -m compileall -q recon_tool.py recon_history.py recon_dashboard.py recon_plugins.py tests
       - name: Run tests
         run: python -m pytest -q
 
