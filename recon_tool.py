@@ -49,6 +49,8 @@ import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
+from recon_history import assess_report, record_scan, write_pdf_report
+
 import requests
 
 try:
@@ -492,6 +494,8 @@ def generate_html_report(report, out_path):
   <div class="meta">Target: {esc(report.get('host', report.get('target')))} &nbsp;·&nbsp; Generated: {esc(report.get('generated_at'))}</div>
   <div class="warn">For use only on assets you own or are explicitly authorized to test.</div>
 
+  <section><h2>Risk Assessment (heuristic)</h2>{kv_table(report.get('risk_assessment', {}))}</section>
+  <section><h2>Scan History</h2>{kv_table(report.get('history', {}))}</section>
   <section><h2>WHOIS</h2>{kv_table(report.get('whois', {}))}</section>
   <section><h2>DNS Records</h2>{kv_table(report.get('dns', {}))}</section>
 
@@ -622,6 +626,9 @@ def main():
     parser.add_argument("target", help="Target domain, IP address, or URL, e.g. example.com, 93.184.216.34, https://example.com")
     parser.add_argument("--json", help="Write full report to a JSON file", metavar="FILE")
     parser.add_argument("--html", help="Write full report to an HTML file", metavar="FILE")
+    parser.add_argument("--pdf", help="Optionally write a PDF report (requires requirements-pdf.txt)", metavar="FILE")
+    parser.add_argument("--history-db", default=os.path.join(DEFAULT_OUTPUT_DIR, "history.sqlite3"), help="SQLite scan-history database (default: reports/history.sqlite3)")
+    parser.add_argument("--no-history", action="store_true", help="Do not persist scan history")
     parser.add_argument(
         "--shodan-key",
         default=os.environ.get("SHODAN_API_KEY"),
@@ -662,13 +669,19 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
 
-    # Always emit both a JSON and an HTML report after a scan. Explicit
-    # --json/--html paths override the default timestamped output location.
+    # Add explainable indicators and persist a local snapshot for change detection.
+    report["risk_assessment"] = assess_report(report)
+    if not args.no_history:
+        report["history"] = record_scan(report, args.history_db)
+
     json_path, html_path = write_reports(
         report, json_path=args.json, html_path=args.html
     )
     print(f"\nJSON report written to {json_path}")
     print(f"HTML report written to {html_path}")
+    if args.pdf:
+        write_pdf_report(report, args.pdf)
+        print(f"PDF report written to {args.pdf}")
 
 
 if __name__ == "__main__":

@@ -90,10 +90,49 @@ python3 recon_tool.py 93.184.216.34 --scan-ports --i-am-authorized
 If `--scan-ports` is supplied without `--i-am-authorized`, the tool refuses to
 run the active scan and exits.
 
+## History, exposure indicators, and PDF export
+
+Each scan stores a local SQLite snapshot in `reports/history.sqlite3` by
+default. The report identifies newly discovered and no-longer-seen subdomains
+relative to the previous scan of the same target. Use `--history-db PATH` to
+choose another database or `--no-history` to disable persistence.
+
+A transparent heuristic exposure score is included in JSON/HTML output. It
+highlights observable configuration indicators and selected exposed services;
+it is **not** a vulnerability scan, exploitability assessment, or substitute
+for manual validation. Port-based indicators are included only when the
+authorized active port scan was run.
+
+PDF export is optional:
+
+```bash
+python -m pip install -r requirements-pdf.txt
+python recon_tool.py example.com --pdf reports/example.pdf
+```
+
+## Container
+
+Build and run with Docker (reports are written to the mounted local folder):
+
+```bash
+docker build -t recon-tool .
+mkdir -p reports
+docker run --rm --read-only --tmpfs /tmp --user 10001:10001 \
+  -v "$PWD/reports:/app/reports" recon-tool example.com
+```
+
+The image runs as a non-root user. Do not bake secrets into the image; pass
+Shodan credentials at runtime using a secret manager or environment variable.
+Active scanning remains subject to the explicit authorization flag.
+
 ## Output
 
 - `--json FILE` — writes the full structured report as JSON.
 - `--html FILE` — writes a formatted, styled HTML report.
+- `--pdf FILE` — optionally writes a PDF report (requires
+  `requirements-pdf.txt`).
+- `--history-db PATH` — selects the SQLite history database.
+- `--no-history` — disables scan-history persistence.
 
 ## Development and security notes
 

@@ -41,3 +41,34 @@ class TargetValidationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistoryAndAssessmentTests(unittest.TestCase):
+    def test_history_detects_added_and_removed_subdomains(self):
+        import tempfile
+        from pathlib import Path
+        from recon_history import record_scan
+        with tempfile.TemporaryDirectory() as directory:
+            db = str(Path(directory) / "history.sqlite3")
+            first = record_scan({"host": "example.com", "subdomains_found": ["a.example.com", "b.example.com"]}, db)
+            second = record_scan({"host": "example.com", "subdomains_found": ["b.example.com", "c.example.com"]}, db)
+            self.assertIsNone(first["previous_scan"])
+            self.assertEqual(second["added_subdomains"], ["c.example.com"])
+            self.assertEqual(second["removed_subdomains"], ["a.example.com"])
+            self.assertEqual(second["current_subdomain_count"], 2)
+
+    def test_assessment_is_bounded_and_explains_indicators(self):
+        from recon_history import assess_report
+        result = assess_report({
+            "http": {"https": {"headers": {}}},
+            "port_scan": {str(port): "service" for port in (21, 23, 445, 3306, 5432, 6379, 27017)},
+        })
+        self.assertLessEqual(result["score"], 100)
+        self.assertEqual(result["band"], "high")
+        self.assertIn("not a vulnerability scan", result["method"])
+
+    def test_assessment_handles_missing_data(self):
+        from recon_history import assess_report
+        result = assess_report({})
+        self.assertEqual(result["band"], "low")
+        self.assertGreater(result["score"], 0)
