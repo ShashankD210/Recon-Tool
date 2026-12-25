@@ -117,6 +117,7 @@ Build and run with Docker (reports are written to the mounted local folder):
 ```bash
 docker build -t recon-tool .
 mkdir -p reports
+sudo chown 10001:10001 reports
 docker run --rm --read-only --tmpfs /tmp --user 10001:10001 \
   -v "$PWD/reports:/app/reports" recon-tool example.com
 ```

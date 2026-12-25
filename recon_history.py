@@ -56,7 +56,8 @@ def assess_report(report):
 def record_scan(report, database_path):
     """Persist a target snapshot and compare discovered subdomains with its prior scan."""
     target = str(report.get("host") or report.get("target") or "unknown").lower()
-    current = sorted(set(report.get("subdomains_found") or []))
+    discovered = report.get("subdomains_found")
+    current = sorted(set(discovered)) if isinstance(discovered, list) else []
     path = Path(database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(str(path))
