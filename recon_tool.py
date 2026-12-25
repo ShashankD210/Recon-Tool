@@ -67,6 +67,7 @@ except Exception:
 REQUEST_TIMEOUT = (5, 8)
 MAX_RESPONSE_BYTES = 256 * 1024
 MAX_CT_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_SHODAN_RESPONSE_BYTES = 256 * 1024
 USER_AGENT = "PassiveReconToolkit/1.1 (+authorized-use-only)"
 
 # Common ports checked by the optional (opt-in) port scanner. This is a small,
@@ -380,34 +381,68 @@ def get_well_known_files(host, schemes=None, port=None):
 # 6. Shodan (optional — requires API key)
 # ---------------------------------------------------------------------------
 def get_shodan_info(ip, api_key):
-    """Pulls Shodan's existing scan data for an IP. This is passive from our
-    side — Shodan did the scanning; we're just querying their database."""
-    url = f"https://api.shodan.io/shodan/host/{ip}?key={api_key}"
+    """Fetch bounded Shodan metadata without following redirects or leaking keys."""
+    url = f"https://api.shodan.io/shodan/host/{ip}"
+    resp = None
     try:
-        resp = requests.get(url, timeout=REQUEST_TIMEOUT)
+        resp = requests.get(
+            url, params={"key": api_key}, timeout=REQUEST_TIMEOUT,
+            headers={"User-Agent": USER_AGENT}, allow_redirects=False, stream=True,
+        )
         if resp.status_code == 404:
             return {"info": "No Shodan data for this host"}
         resp.raise_for_status()
-        data = resp.json()
-        return {
-            "org": data.get("org"),
-            "isp": data.get("isp"),
-            "os": data.get("os"),
-            "ports": data.get("ports"),
-            "hostnames": data.get("hostnames"),
-            "vulns": sorted(data.get("vulns", [])) if data.get("vulns") else [],
-            "services": [
-                {
+
+        chunks, total = [], 0
+        for chunk in resp.iter_content(chunk_size=16 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_SHODAN_RESPONSE_BYTES:
+                raise ValueError("Shodan response exceeded size limit")
+            chunks.append(chunk)
+        try:
+            data = json.loads(b"".join(chunks).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Shodan returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise ValueError("Shodan response must be a JSON object")
+
+        raw_vulns = data.get("vulns")
+        raw_ports = data.get("ports")
+        raw_hostnames = data.get("hostnames")
+        raw_services = data.get("data")
+        services = []
+        if isinstance(raw_services, list):
+            for item in raw_services[:100]:
+                if not isinstance(item, dict):
+                    continue
+                services.append({
                     "port": item.get("port"),
                     "transport": item.get("transport"),
                     "product": item.get("product"),
                     "version": item.get("version"),
-                }
-                for item in data.get("data", [])
-            ],
+                })
+        return {
+            "org": data.get("org") if isinstance(data.get("org"), str) else None,
+            "isp": data.get("isp") if isinstance(data.get("isp"), str) else None,
+            "os": data.get("os") if isinstance(data.get("os"), str) else None,
+            "ports": [p for p in raw_ports[:256] if isinstance(p, int)]
+                     if isinstance(raw_ports, list) else [],
+            "hostnames": [h for h in raw_hostnames[:256] if isinstance(h, str)]
+                         if isinstance(raw_hostnames, list) else [],
+            "vulns": sorted(v for v in raw_vulns[:256] if isinstance(v, str))
+                     if isinstance(raw_vulns, list) else [],
+            "services": services,
         }
-    except Exception as e:
-        return {"error": str(e)}
+    except requests.RequestException as exc:
+        # Exception strings can contain the request URL, including the API key.
+        return {"error": "Shodan request failed ({})".format(type(exc).__name__)}
+    except ValueError as exc:
+        return {"error": str(exc)}
+    finally:
+        if resp is not None:
+            resp.close()
 
 
 # ---------------------------------------------------------------------------
