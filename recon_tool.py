@@ -456,7 +456,7 @@ def validate_scan_address(ip, allow_private=False):
         raise ValueError("Port scanning requires a literal IPv4 or IPv6 address") from exc
 
     # Classify IPv4-mapped IPv6 by its embedded IPv4 address as well.
-    classified = address.ipv4_mapped or address
+    classified = getattr(address, "ipv4_mapped", None) or address
     if (classified.is_loopback or classified.is_link_local or
             classified.is_unspecified or classified.is_multicast or
             classified.is_reserved):
