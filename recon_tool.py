@@ -455,21 +455,39 @@ def scan_ports(ip, ports=None, timeout=1.5, max_workers=50):
     it directly touches the target host. Only enabled via --scan-ports and
     requires the --i-am-authorized flag as a deliberate confirmation step.
     """
-    ports = ports or COMMON_PORTS
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError as exc:
+        raise ValueError("Port scanning requires a literal IPv4 or IPv6 address") from exc
+
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 30:
+        raise ValueError("Port scan timeout must be greater than 0 and at most 30 seconds")
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or not 1 <= max_workers <= 100:
+        raise ValueError("Port scan workers must be between 1 and 100")
+
+    ports = COMMON_PORTS if ports is None else ports
+    if not isinstance(ports, dict) or not ports:
+        raise ValueError("Ports must be a non-empty mapping of port numbers to service names")
+    for port in ports:
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError("Every scanned port must be an integer between 1 and 65535")
+
+    family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
     open_ports = {}
 
     def check_port(port):
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.settimeout(timeout)
-                if s.connect_ex((ip, port)) == 0:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                destination = (address.compressed, port, 0, 0) if family == socket.AF_INET6 else (address.compressed, port)
+                if sock.connect_ex(destination) == 0:
                     return port, True
-        except Exception:
+        except OSError:
             pass
         return port, False
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
-        for port, is_open in ex.map(check_port, ports.keys()):
+        for port, is_open in ex.map(check_port, ports):
             if is_open:
                 open_ports[port] = ports[port]
     return open_ports
@@ -655,8 +673,10 @@ def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False):
 
     # Resolve the primary IP once, reused by Shodan lookup and port scan
     primary_ip = host if is_ip else None
-    if not primary_ip and report["dns"].get("A"):
-        primary_ip = report["dns"]["A"][0]
+    if not primary_ip:
+        addresses = report["dns"].get("A") or report["dns"].get("AAAA") or []
+        if addresses:
+            primary_ip = addresses[0]
 
     if shodan_key and primary_ip:
         banner(f"SHODAN — {primary_ip}")
