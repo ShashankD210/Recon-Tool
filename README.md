@@ -35,7 +35,7 @@ This environment is externally managed (PEP 668), so install into a virtual
 environment created inside the folder:
 
 ```bash
-cd recon_toolkit
+cd Recon-Tool
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
@@ -152,7 +152,6 @@ Only use the tool on assets you own or have explicit permission to assess.
 
 ## File notes
 
-- `recon_tool.py` and `recon_tool1.py` are identical copies.
 - Known environment caveat: on systems with a mismatched `pyOpenSSL` /
   `cryptography` version, `import dns.resolver` can raise an `AttributeError`
   (`module 'lib' has no attribute 'GEN_EMAIL'`). The import guard catches this
