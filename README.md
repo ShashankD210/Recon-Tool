@@ -52,10 +52,12 @@ declared in `requirements.txt`. Install test tooling with
 `python -m pytest -q`.
 
 The HTTP checks do not follow redirects automatically and bound the amount of
-well-known-file content read. Redirect destinations are reported for manual
-review rather than contacted automatically. Report files are created with
-owner-only permissions where supported and are excluded from Git by
-`.gitignore`.
+well-known-file content read. Certificate Transparency responses are also
+streamed with a 2 MiB cap; oversized or malformed responses are reported as
+lookup errors. IPv6 literals are bracketed correctly in generated HTTP URLs.
+Redirect destinations are reported for manual review rather than contacted
+automatically. Report files are created with owner-only permissions where
+supported and are excluded from Git by `.gitignore`.
 
 ## Usage
 
