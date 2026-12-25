@@ -50,6 +50,7 @@ from datetime import datetime
 from pathlib import Path
 
 from recon_history import assess_report, record_scan, write_pdf_report
+from recon_plugins import PluginError, run_plugins
 
 import requests
 
@@ -651,6 +652,7 @@ def main():
     parser.add_argument("--pdf", help="Optionally write a PDF report (requires requirements-pdf.txt)", metavar="FILE")
     parser.add_argument("--history-db", default=os.path.join(DEFAULT_OUTPUT_DIR, "history.sqlite3"), help="SQLite scan-history database (default: reports/history.sqlite3)")
     parser.add_argument("--no-history", action="store_true", help="Do not persist scan history")
+    parser.add_argument("--plugin", action="append", default=[], metavar="NAME", help="Run a specifically named trusted installed plugin (may execute code)")
     parser.add_argument(
         "--shodan-key",
         default=os.environ.get("SHODAN_API_KEY"),
@@ -693,6 +695,12 @@ def main():
 
     # Add explainable indicators and persist a local snapshot for change detection.
     report["risk_assessment"] = assess_report(report)
+    try:
+        plugin_results = run_plugins(report, args.plugin)
+    except PluginError as exc:
+        parser.error(str(exc))
+    if plugin_results:
+        report["plugins"] = plugin_results
     if not args.no_history:
         report["history"] = record_scan(report, args.history_db)
 
