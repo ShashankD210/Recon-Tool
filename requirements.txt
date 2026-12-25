@@ -1,4 +1,4 @@
 requests>=2.34.2,<3
-python-whois>=0.9.5,<2
+python-whois>=0.9.6,<2
 dnspython>=2.8.0,<2.9; python_version < "3.11"
 dnspython>=2.9.2,<3; python_version >= "3.11"
