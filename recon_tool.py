@@ -366,9 +366,11 @@ def _pinned_get(url, hostname, addresses, allow_private=False, **kwargs):
             session.mount("https://", _PinnedTLSAdapter(hostname))
         request_headers = dict(base_headers)
         request_headers["Host"] = host_header
+        request_kwargs = dict(kwargs)
+        request_kwargs.pop("headers", None)
         try:
             response = session.get(
-                pinned_url, headers=request_headers, **kwargs
+                pinned_url, headers=request_headers, **request_kwargs
             )
             return session, response
         except requests.RequestException as exc:
