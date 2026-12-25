@@ -448,12 +448,12 @@ def get_shodan_info(ip, api_key):
 # ---------------------------------------------------------------------------
 # 7. Opt-in active port scanner
 # ---------------------------------------------------------------------------
-def validate_scan_address(ip, allow_private=False):
-    """Reject non-public destinations unless private-network scanning is opted in."""
+def validate_destination_address(ip, allow_private=False, activity="Network access"):
+    """Reject unsafe destinations; private ranges need an explicit opt-in."""
     try:
         address = ipaddress.ip_address(ip)
     except ValueError as exc:
-        raise ValueError("Port scanning requires a literal IPv4 or IPv6 address") from exc
+        raise ValueError("A literal IPv4 or IPv6 address is required") from exc
 
     # Classify IPv4-mapped IPv6 by its embedded IPv4 address as well.
     classified = getattr(address, "ipv4_mapped", None) or address
@@ -461,22 +461,54 @@ def validate_scan_address(ip, allow_private=False):
             classified.is_unspecified or classified.is_multicast or
             classified.is_reserved):
         raise ValueError(
-            "Port scanning is blocked for loopback, link-local, unspecified, "
-            "multicast, and reserved addresses"
+            "{} is blocked for loopback, link-local, unspecified, "
+            "multicast, and reserved addresses".format(activity)
         )
     if classified.is_private:
         if allow_private:
             return address
         raise ValueError(
-            "Private-network port scanning is disabled by default; "
-            "use --allow-private-targets only for an explicitly authorized network"
+            "Private-network {} is disabled by default; use the explicit "
+            "private-target opt-in only for an authorized network".format(activity.lower())
         )
     if not classified.is_global:
         raise ValueError(
-            "Port scanning is blocked for non-global addresses that are not "
-            "eligible private-network targets"
+            "{} is blocked for non-global addresses that are not eligible "
+            "private-network targets".format(activity)
         )
     return address
+
+
+def validate_scan_address(ip, allow_private=False):
+    """Validate a literal destination before an active TCP port scan."""
+    return validate_destination_address(
+        ip, allow_private=allow_private, activity="Port scanning"
+    )
+
+
+def validate_http_target(host, allow_private=False):
+    """Resolve and validate every address before making passive HTTP requests.
+
+    Requests do not follow redirects. This preflight prevents accidental access
+    to known non-public DNS answers; as with any separate DNS preflight, it does
+    not pin the subsequent HTTP connection to the validated address.
+    """
+    try:
+        literal = ipaddress.ip_address(host)
+        candidates = [literal.compressed]
+    except ValueError:
+        try:
+            answers = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise ValueError("Unable to resolve HTTP target before making requests") from exc
+        candidates = sorted({answer[4][0] for answer in answers if answer and answer[4]})
+    if not candidates:
+        raise ValueError("HTTP target did not resolve to an IP address")
+    for candidate in candidates:
+        validate_destination_address(
+            candidate, allow_private=allow_private, activity="HTTP requests"
+        )
+    return candidates
 
 
 def scan_ports(ip, ports=None, timeout=1.5, max_workers=50, allow_private=False):
@@ -633,7 +665,7 @@ def generate_html_report(report, out_path):
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False, allow_private_targets=False):
+def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False, allow_private_targets=False, allow_private_http_targets=False):
     target = normalize_target(target)
     if do_port_scan and not authorized:
         raise ValueError("Active port scanning requires explicit authorization confirmation")
@@ -691,12 +723,31 @@ def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False, all
         print("Subdomain discovery via Certificate Transparency is skipped for IP targets.")
 
     banner(f"HTTP HEADERS / FINGERPRINT — {host}")
-    report["http"] = get_http_info(host, schemes=schemes, port=target["port"])
+    try:
+        validate_http_target(host, allow_private=allow_private_http_targets)
+        report["http"] = get_http_info(host, schemes=schemes, port=target["port"])
+    except ValueError as exc:
+        report["http"] = {
+            scheme: {"error": "HTTP request blocked: {}".format(exc)}
+            for scheme in schemes
+        }
     for scheme, info in report["http"].items():
         print(f"[{scheme}] {json.dumps(info, indent=2, default=str)}")
 
     banner(f"WELL-KNOWN FILES — {host}")
-    report["well_known_files"] = get_well_known_files(host, schemes=schemes, port=target["port"])
+    if any(info.get("error", "").startswith("HTTP request blocked:")
+           for info in report["http"].values()):
+        reason = next(info["error"] for info in report["http"].values()
+                      if info.get("error", "").startswith("HTTP request blocked:"))
+        report["well_known_files"] = {
+            "{}:{}".format(scheme, path): {"error": reason}
+            for scheme in schemes
+            for path in ("/robots.txt", "/sitemap.xml", "/.well-known/security.txt")
+        }
+    else:
+        report["well_known_files"] = get_well_known_files(
+            host, schemes=schemes, port=target["port"]
+        )
     print(json.dumps(report["well_known_files"], indent=2, default=str))
 
     # Resolve the primary IP once, reused by Shodan lookup and port scan.
@@ -759,6 +810,10 @@ def main():
         "--allow-private-targets", action="store_true",
         help="Additionally permits private-network scan targets (requires both other active-scan flags)",
     )
+    parser.add_argument(
+        "--allow-private-http-targets", action="store_true",
+        help="Additionally permits passive HTTP checks against private IP targets",
+    )
     args = parser.parse_args()
 
     print("Passive Recon Toolkit — for use only on assets you own or are")
@@ -784,6 +839,7 @@ def main():
             args.target, shodan_key=args.shodan_key,
             do_port_scan=do_port_scan, authorized=args.i_am_authorized,
             allow_private_targets=args.allow_private_targets,
+            allow_private_http_targets=args.allow_private_http_targets,
         )
     except ValueError as exc:
         parser.error(str(exc))
