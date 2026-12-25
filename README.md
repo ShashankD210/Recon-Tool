@@ -174,7 +174,7 @@ Run the automated checks locally:
 
 ```bash
 python -m pip install -r requirements-dev.txt
-python -m compileall -q recon_tool.py tests
+python -m compileall -q recon_tool.py recon_history.py recon_dashboard.py recon_plugins.py tests
 python -m pytest -q
 ```
 
