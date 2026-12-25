@@ -41,5 +41,7 @@ jobs:
           persist-credentials: false
       - name: Build Docker image
         run: docker build --tag recon-tool:ci .
-      - name: Smoke test runtime image
-        run: docker run --rm recon-tool:ci --help
+      - name: Verify non-root runtime user
+        run: docker run --rm --entrypoint python recon-tool:ci -c "import os; assert os.geteuid() != 0, 'container must not run as root'"
+      - name: Smoke test with read-only root filesystem
+        run: docker run --rm --read-only --tmpfs /tmp recon-tool:ci --help
