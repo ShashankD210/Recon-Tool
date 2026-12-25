@@ -61,8 +61,9 @@ try:
 except Exception:
     dns = None
 
-REQUEST_TIMEOUT = 8
-USER_AGENT = "PassiveReconToolkit/1.0 (+authorized-use-only)"
+REQUEST_TIMEOUT = (5, 8)
+MAX_RESPONSE_BYTES = 256 * 1024
+USER_AGENT = "PassiveReconToolkit/1.1 (+authorized-use-only)"
 
 # Common ports checked by the optional (opt-in) port scanner. This is a small,
 # well-known set — not a stealth/evasion scanner. For serious active scanning
@@ -96,9 +97,15 @@ def write_reports(report, json_path=None, html_path=None, output_dir=DEFAULT_OUT
     json_path = json_path or os.path.join(output_dir, base + ".json")
     html_path = html_path or os.path.join(output_dir, base + ".html")
 
-    with open(json_path, "w") as f:
+    # Restrict report files to the current user where the platform supports it.
+    json_fd = os.open(json_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(json_fd, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, default=str)
     generate_html_report(report, html_path)
+    try:
+        os.chmod(html_path, 0o600)
+    except OSError:
+        pass
     return json_path, html_path
 
 
@@ -107,42 +114,58 @@ def banner(title):
 
 
 def normalize_target(raw):
-    """Accept a domain, a bare IP, or a full URL and return a normalized
-    descriptor used throughout the run.
-
-    Returns a dict with:
-        raw     - original input
-        host    - hostname or IP (no scheme, no port, no path)
-        scheme  - scheme if a URL was supplied, else None
-        is_ip   - True when `host` is an IP address
-        port    - port if a URL included one, else None
-    """
+    """Validate and normalize a domain, IP address, or HTTP(S) URL."""
     raw = (raw or "").strip()
+    if not raw or any(ord(ch) < 32 for ch in raw):
+        raise ValueError("Target must be a non-empty value without control characters")
+
     scheme = None
     port = None
     if "://" in raw:
-        parsed = urllib.parse.urlparse(raw)
-        host = parsed.hostname or raw
-        scheme = parsed.scheme or None
-        if parsed.port:
+        try:
+            parsed = urllib.parse.urlsplit(raw)
+            if parsed.scheme.lower() not in ("http", "https"):
+                raise ValueError("Only HTTP and HTTPS target URLs are supported")
+            if parsed.username is not None or parsed.password is not None:
+                raise ValueError("Target URLs must not contain embedded credentials")
+            if not parsed.hostname:
+                raise ValueError("Target URL must include a hostname")
+            scheme = parsed.scheme.lower()
             port = parsed.port
+            host = parsed.hostname
+        except ValueError as exc:
+            raise ValueError(f"Invalid target URL: {exc}") from exc
     else:
         host = raw
+        # Bracketed IPv6 literals are accepted; unbracketed IPv6 is also valid.
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
+        elif host.count(":") == 1:
+            maybe_host, maybe_port = host.rsplit(":", 1)
+            if maybe_port.isdigit():
+                host, port = maybe_host, int(maybe_port)
 
-    # Strip any stray user@host or host:port not captured by urlparse
-    if host and "@" in host:
-        host = host.split("@", 1)[1]
-    if host and ":" in host and not host.startswith("["):
-        maybe_host, _, maybe_port = host.rpartition(":")
-        if maybe_port.isdigit():
-            host, port = maybe_host, int(maybe_port)
-
-    is_ip = False
     try:
-        ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(host)
+        host = ip.compressed
         is_ip = True
     except ValueError:
-        pass
+        is_ip = False
+        host = host.rstrip(".").lower()
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValueError("Target contains an invalid internationalized domain name") from exc
+        if len(host) > 253 or not host:
+            raise ValueError("Target hostname is invalid or too long")
+        labels = host.split(".")
+        if any(not label or len(label) > 63 or
+               not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+               for label in labels):
+            raise ValueError("Target must be a valid DNS hostname")
+
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("Target port must be between 1 and 65535")
 
     return {"raw": raw, "host": host, "scheme": scheme, "is_ip": is_ip, "port": port}
 
@@ -199,6 +222,15 @@ def get_dns_records(domain):
 # ---------------------------------------------------------------------------
 # 3. Subdomain discovery via Certificate Transparency (crt.sh)
 # ---------------------------------------------------------------------------
+def is_domain_or_subdomain(candidate, domain):
+    """Return True only for an exact DNS name or a label-boundary suffix."""
+    candidate = candidate.strip().lower().rstrip(".")
+    domain = domain.strip().lower().rstrip(".")
+    if candidate.startswith("*."):
+        candidate = candidate[2:]
+    return candidate == domain or candidate.endswith("." + domain)
+
+
 def get_subdomains_crtsh(domain):
     url = f"https://crt.sh/?q=%25.{domain}&output=json"
     try:
@@ -209,9 +241,9 @@ def get_subdomains_crtsh(domain):
         for entry in data:
             name_value = entry.get("name_value", "")
             for line in name_value.split("\n"):
-                line = line.strip().lstrip("*.")
-                if line.endswith(domain):
-                    subs.add(line)
+                candidate = line.strip().lower().rstrip(".")
+                if is_domain_or_subdomain(candidate, domain):
+                    subs.add(candidate[2:] if candidate.startswith("*.") else candidate)
         return sorted(subs)
     except Exception as e:
         return {"error": str(e)}
@@ -238,24 +270,38 @@ def resolve_subdomains(subdomains, max_workers=20):
 # ---------------------------------------------------------------------------
 # 4. HTTP header / tech fingerprint
 # ---------------------------------------------------------------------------
+def format_netloc(host, port=None):
+    """Format IPv6 literals correctly when building HTTP URLs."""
+    try:
+        parsed_ip = ipaddress.ip_address(host)
+        host = f"[{host}]" if parsed_ip.version == 6 else host
+    except ValueError:
+        pass
+    return f"{host}:{port}" if port else host
+
+
 def get_http_info(host, schemes=None, port=None):
     result = {}
     schemes = schemes or ["https", "http"]
     for scheme in schemes:
-        netloc = f"{host}:{port}" if port else host
+        netloc = format_netloc(host, port)
         url = f"{scheme}://{netloc}"
         try:
             resp = requests.get(
                 url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT},
-                allow_redirects=True,
+                allow_redirects=False, stream=True,
             )
-            result[scheme] = {
-                "status_code": resp.status_code,
-                "final_url": resp.url,
-                "server": resp.headers.get("Server"),
-                "powered_by": resp.headers.get("X-Powered-By"),
-                "headers": dict(resp.headers),
-            }
+            try:
+                result[scheme] = {
+                    "status_code": resp.status_code,
+                    "final_url": resp.url,
+                    "redirect_location": resp.headers.get("Location"),
+                    "server": resp.headers.get("Server"),
+                    "powered_by": resp.headers.get("X-Powered-By"),
+                    "headers": dict(resp.headers),
+                }
+            finally:
+                resp.close()
         except Exception as e:
             result[scheme] = {"error": str(e)}
     return result
@@ -272,11 +318,34 @@ def get_well_known_files(host, schemes=None, port=None):
         for path in ["/robots.txt", "/sitemap.xml", "/.well-known/security.txt"]:
             url = f"{scheme}://{netloc}{path}"
             try:
-                resp = requests.get(url, timeout=REQUEST_TIMEOUT, headers={"User-Agent": USER_AGENT})
-                result[path] = {
-                    "status_code": resp.status_code,
-                    "snippet": resp.text[:300] if resp.status_code == 200 else None,
-                }
+                resp = requests.get(
+                    url, timeout=REQUEST_TIMEOUT,
+                    headers={"User-Agent": USER_AGENT},
+                    allow_redirects=False, stream=True,
+                )
+                try:
+                    snippet = None
+                    if resp.status_code == 200:
+                        chunks = []
+                        total = 0
+                        for chunk in resp.iter_content(chunk_size=4096):
+                            if not chunk:
+                                continue
+                            remaining = MAX_RESPONSE_BYTES - total
+                            chunks.append(chunk[:remaining])
+                            total += min(len(chunk), remaining)
+                            if total >= MAX_RESPONSE_BYTES:
+                                break
+                        snippet = b"".join(chunks).decode(
+                            resp.encoding or "utf-8", errors="replace"
+                        )[:300]
+                    result[f"{scheme}:{path}"] = {
+                        "status_code": resp.status_code,
+                        "redirect_location": resp.headers.get("Location"),
+                        "snippet": snippet,
+                    }
+                finally:
+                    resp.close()
             except Exception as e:
                 result[path] = {"error": str(e)}
     return result
@@ -456,8 +525,10 @@ def generate_html_report(report, out_path):
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-def run_recon(target, shodan_key=None, do_port_scan=False):
+def run_recon(target, shodan_key=None, do_port_scan=False, authorized=False):
     target = normalize_target(target)
+    if do_port_scan and not authorized:
+        raise ValueError("Active port scanning requires explicit authorization confirmation")
     host = target["host"]
     is_ip = target["is_ip"]
     # When a URL (scheme) was supplied, probe that scheme first, then the other.
@@ -551,7 +622,12 @@ def main():
     parser.add_argument("target", help="Target domain, IP address, or URL, e.g. example.com, 93.184.216.34, https://example.com")
     parser.add_argument("--json", help="Write full report to a JSON file", metavar="FILE")
     parser.add_argument("--html", help="Write full report to an HTML file", metavar="FILE")
-    parser.add_argument("--shodan-key", help="Shodan API key to enrich the primary IP", metavar="KEY")
+    parser.add_argument(
+        "--shodan-key",
+        default=os.environ.get("SHODAN_API_KEY"),
+        help="Shodan API key (prefer SHODAN_API_KEY environment variable)",
+        metavar="KEY",
+    )
     parser.add_argument(
         "--scan-ports", action="store_true",
         help="Enable ACTIVE TCP port scan of the domain's primary IP (requires --i-am-authorized)",
@@ -578,7 +654,13 @@ def main():
             sys.exit(1)
         do_port_scan = True
 
-    report = run_recon(args.target, shodan_key=args.shodan_key, do_port_scan=do_port_scan)
+    try:
+        report = run_recon(
+            args.target, shodan_key=args.shodan_key,
+            do_port_scan=do_port_scan, authorized=args.i_am_authorized,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Always emit both a JSON and an HTML report after a scan. Explicit
     # --json/--html paths override the default timestamped output location.
