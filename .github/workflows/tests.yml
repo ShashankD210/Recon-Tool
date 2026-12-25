@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, defensive-network-io]
+    branches: [main, defensive-network-io, local-dashboard-trusted-plugins]
   pull_request:
   workflow_dispatch:
 
