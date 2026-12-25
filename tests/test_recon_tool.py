@@ -433,7 +433,7 @@ class PrivateHistoryDatabaseTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "history.sqlite3"
-            database.write_text("existing placeholder", encoding="utf-8")
+            database.touch()
             os.chmod(database, 0o644)
             original_connect = recon_history.sqlite3.connect
 
@@ -451,18 +451,16 @@ class PrivateHistoryDatabaseTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(os.stat(database).st_mode), 0o600)
 
     @unittest.skipUnless(hasattr(__import__("os"), "symlink"), "symlinks unavailable")
-    def test_database_symlink_is_rejected_when_no_follow_is_unavailable(self):
+    def test_database_symlink_is_rejected(self):
         import os
         import tempfile
         from pathlib import Path
         import recon_history
 
-        if hasattr(os, "O_NOFOLLOW"):
-            self.skipTest("O_NOFOLLOW enforces this policy at open time")
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "target.sqlite3"
             link = Path(directory) / "history.sqlite3"
-            target.write_text("", encoding="utf-8")
+            target.touch()
             link.symlink_to(target)
-            with self.assertRaisesRegex(OSError, "symlink"):
+            with self.assertRaises(OSError):
                 recon_history.record_scan({"host": "example.com"}, str(link))
