@@ -210,8 +210,9 @@ python -m compileall -q recon_tool.py recon_history.py recon_dashboard.py recon_
 python -m pytest -q
 ```
 
-The CI test matrix covers Python 3.10, 3.12, and 3.13. Python 3.13 is included
-as a compatibility check; the project's declared minimum remains Python 3.10.
+The CI test matrix covers Python 3.10, 3.11, 3.12, 3.13, and 3.14. Python 3.14
+is included as an additional compatibility check; the project's declared
+minimum remains Python 3.10. The Docker image currently uses Python 3.12.
 
 The monthly **Software bill of materials** workflow generates a CycloneDX JSON
 inventory for the direct Python runtime requirements and uploads it as a
