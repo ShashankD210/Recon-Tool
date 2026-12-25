@@ -128,6 +128,39 @@ The image runs as a non-root user. Do not bake secrets into the image; pass
 Shodan credentials at runtime using a secret manager or environment variable.
 Active scanning remains subject to the explicit authorization flag.
 
+## Local dashboard (read-only)
+
+After at least one scan has populated the SQLite history database, start the
+local dashboard:
+
+```bash
+python recon_dashboard.py --db reports/history.sqlite3
+```
+
+Open `http://127.0.0.1:8765/` in your browser. The dashboard binds to the
+loopback interface only, exposes a read-only history view, caps result counts,
+and does not provide scan controls or report mutation endpoints. It reads
+SQLite in read-only mode and escapes stored values before rendering. Do not
+change the bind address to a public or LAN interface or put it behind a
+network-facing reverse proxy.
+
+## Trusted opt-in plugins
+
+Third-party plugins are Python code and execute with the same OS permissions
+as this tool. No plugin is imported automatically. Only install plugins from
+sources you trust, review their code and dependencies, and explicitly request
+each one by its installed entry-point name:
+
+```bash
+python recon_tool.py example.com --plugin my_trusted_plugin
+```
+
+Plugins register a callable under the `recon_tool.plugins` entry-point group.
+The callable receives a copy of the report and must return a dictionary; output
+is namespaced under `plugins` and capped at 64 KiB. This result-size cap limits
+report growth, not plugin privileges or execution time. A plugin is arbitrary
+Python code, not a sandbox; do not enable untrusted plugins.
+
 ## Output
 
 - `--json FILE` — writes the full structured report as JSON.
