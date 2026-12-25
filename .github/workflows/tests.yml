@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main, security-hardening]
+    branches: [main, security-hardening, intelligence-and-reporting]
   pull_request:
   workflow_dispatch:
 
