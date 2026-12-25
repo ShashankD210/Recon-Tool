@@ -392,3 +392,31 @@ class PassiveHttpAddressPolicyTests(unittest.TestCase):
         mocked_http.assert_not_called()
         mocked_files.assert_not_called()
         self.assertIn("blocked", report["http"]["https"]["error"].lower())
+
+
+class PrivateReportFilePermissionTests(unittest.TestCase):
+    def test_existing_report_files_are_restricted_when_overwritten(self):
+        import os
+        import stat
+        import tempfile
+
+        if not hasattr(os, "fchmod"):
+            self.skipTest("file-descriptor permission changes are unavailable")
+
+        with tempfile.TemporaryDirectory() as directory:
+            json_path = os.path.join(directory, "report.json")
+            html_path = os.path.join(directory, "report.html")
+            for path in (json_path, html_path):
+                with open(path, "w", encoding="utf-8") as output:
+                    output.write("previous contents")
+                os.chmod(path, 0o644)
+
+            recon_tool.write_reports(
+                {"host": "example.com"},
+                json_path=json_path,
+                html_path=html_path,
+            )
+
+            for path in (json_path, html_path):
+                with self.subTest(path=path):
+                    self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
