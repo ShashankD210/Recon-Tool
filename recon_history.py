@@ -53,6 +53,27 @@ def assess_report(report):
     }
 
 
+def _prepare_private_database(path):
+    """Create or restrict the history database before SQLite opens it.
+
+    The database contains full scan reports, so it must not briefly inherit
+    permissive process umask defaults. Reject symlinks where the platform
+    provides O_NOFOLLOW; also check existing paths on platforms without it.
+    """
+    path = Path(path)
+    if not hasattr(os, "O_NOFOLLOW") and path.is_symlink():
+        raise OSError("Refusing to use a symlink as the scan-history database")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        else:
+            os.chmod(path, 0o600)
+    finally:
+        os.close(fd)
+
+
 def record_scan(report, database_path):
     """Persist a target snapshot and compare discovered subdomains with its prior scan."""
     target = str(report.get("host") or report.get("target") or "unknown").lower()
@@ -60,6 +81,7 @@ def record_scan(report, database_path):
     current = sorted(set(discovered)) if isinstance(discovered, list) else []
     path = Path(database_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    _prepare_private_database(path)
     connection = sqlite3.connect(str(path))
     try:
         connection.execute(
