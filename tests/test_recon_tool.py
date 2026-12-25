@@ -120,16 +120,22 @@ class BoundedNetworkInputTests(unittest.TestCase):
         self.assertIn("exceeded size limit", result["error"])
         self.assertTrue(response.closed)
 
-    @patch("recon_tool.requests.get")
+    @patch("recon_tool.requests.Session.get")
     def test_well_known_requests_bracket_ipv6_literals(self, mocked_get):
         response = self.FakeResponse([])
         response.status_code = 404
         mocked_get.return_value = response
 
-        recon_tool.get_well_known_files("2001:db8::1", schemes=["https"])
+        recon_tool.get_well_known_files(
+            "2606:4700:4700::1111", schemes=["https"]
+        )
         self.assertEqual(
             mocked_get.call_args_list[0].args[0],
-            "https://[2001:db8::1]/robots.txt",
+            "https://[2606:4700:4700::1111]/robots.txt",
+        )
+        self.assertEqual(
+            mocked_get.call_args_list[0].kwargs["headers"]["Host"],
+            "[2606:4700:4700::1111]",
         )
 
 
@@ -464,3 +470,79 @@ class PrivateHistoryDatabaseTests(unittest.TestCase):
             link.symlink_to(target)
             with self.assertRaises(OSError):
                 recon_history.record_scan({"host": "example.com"}, str(link))
+
+
+
+class PinnedHttpConnectionTests(unittest.TestCase):
+    class FakeResponse:
+        status_code = 200
+        headers = {"Server": "test"}
+        encoding = "utf-8"
+
+        def close(self):
+            self.closed = True
+
+        def iter_content(self, chunk_size=1):
+            return iter([])
+
+    @patch("recon_tool.requests.Session.get")
+    @patch("recon_tool.socket.getaddrinfo")
+    def test_dns_is_resolved_once_and_connection_uses_validated_ip(
+        self, mocked_resolve, mocked_get
+    ):
+        mocked_resolve.return_value = [
+            (recon_tool.socket.AF_INET, recon_tool.socket.SOCK_STREAM, 6, "",
+             ("8.8.8.8", 0)),
+        ]
+        response = self.FakeResponse()
+        mocked_get.return_value = response
+
+        addresses = recon_tool.validate_http_target("example.com")
+        result = recon_tool.get_http_info(
+            "example.com", schemes=["https"], addresses=addresses
+        )
+
+        self.assertEqual(mocked_resolve.call_count, 1)
+        self.assertEqual(result["https"]["status_code"], 200)
+        self.assertEqual(mocked_get.call_args.args[0], "https://8.8.8.8")
+        self.assertEqual(
+            mocked_get.call_args.kwargs["headers"]["Host"], "example.com"
+        )
+        self.assertFalse(mocked_get.call_args.kwargs["allow_redirects"])
+        self.assertTrue(mocked_get.call_args.kwargs["stream"])
+
+    def test_tls_adapter_preserves_original_sni_and_certificate_hostname(self):
+        adapter = recon_tool._PinnedTLSAdapter("example.com")
+        try:
+            pool_kwargs = adapter.poolmanager.connection_pool_kw
+            self.assertEqual(pool_kwargs["server_hostname"], "example.com")
+            self.assertEqual(pool_kwargs["assert_hostname"], "example.com")
+        finally:
+            adapter.close()
+
+    @patch("recon_tool.requests.Session.get")
+    def test_pinned_request_falls_back_only_to_another_validated_ip(
+        self, mocked_get
+    ):
+        import requests
+        response = self.FakeResponse()
+        mocked_get.side_effect = [requests.ConnectionError("first IP failed"), response]
+
+        session, returned = recon_tool._pinned_get(
+            "https://example.com/path", "example.com",
+            ["8.8.8.8", "1.1.1.1"], headers={"User-Agent": "test"},
+            allow_redirects=False, stream=True,
+        )
+        try:
+            self.assertIs(returned, response)
+            self.assertEqual(
+                [call.args[0] for call in mocked_get.call_args_list],
+                ["https://8.8.8.8/path", "https://1.1.1.1/path"],
+            )
+            self.assertEqual(
+                mocked_get.call_args_list[1].kwargs["headers"]["Host"],
+                "example.com",
+            )
+        finally:
+            session.close()
+

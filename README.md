@@ -58,14 +58,15 @@ declared in `requirements.txt`. Install test tooling with
 `python -m pip install -r requirements-dev.txt` and run
 `python -m pytest -q`.
 
-Passive HTTP and well-known-file requests first resolve the target and reject
+Passive HTTP and well-known-file requests resolve the target once and reject
 loopback, link-local, unspecified, multicast, reserved, and other non-global
 addresses. Private IPv4/IPv6 HTTP targets are blocked by default and require
 `--allow-private-http-targets`. This is separate from
-`--allow-private-targets`, which applies only to active port scans. The DNS
-preflight checks all returned addresses, but it does not pin the later HTTP
-connection to those addresses; use this as an accidental-target safeguard,
-not as a complete defense against DNS rebinding.
+`--allow-private-targets`, which applies only to active port scans. Requests
+connect directly to one of the validated literal IP addresses, preserve the
+original hostname in the HTTP Host header and TLS SNI/certificate verification,
+disable environment-provided proxies, and do not follow redirects. This pins
+the destination against DNS rebinding between preflight and connection.
 
 The HTTP checks do not follow redirects automatically and bound the amount of
 well-known-file content read. Certificate Transparency responses are also
