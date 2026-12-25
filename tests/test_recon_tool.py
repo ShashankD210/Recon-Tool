@@ -420,3 +420,49 @@ class PrivateReportFilePermissionTests(unittest.TestCase):
             for path in (json_path, html_path):
                 with self.subTest(path=path):
                     self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+
+
+class PrivateHistoryDatabaseTests(unittest.TestCase):
+    def test_database_is_private_before_sqlite_opens_it(self):
+        import os
+        import stat
+        import tempfile
+        from pathlib import Path
+        import recon_history
+
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "history.sqlite3"
+            database.write_text("existing placeholder", encoding="utf-8")
+            os.chmod(database, 0o644)
+            original_connect = recon_history.sqlite3.connect
+
+            def verify_permissions_before_connect(path, *args, **kwargs):
+                mode = stat.S_IMODE(os.stat(path).st_mode)
+                self.assertEqual(mode, 0o600)
+                return original_connect(path, *args, **kwargs)
+
+            with patch("recon_history.sqlite3.connect", side_effect=verify_permissions_before_connect):
+                recon_history.record_scan(
+                    {"host": "example.com", "subdomains_found": ["www.example.com"]},
+                    str(database),
+                )
+
+            self.assertEqual(stat.S_IMODE(os.stat(database).st_mode), 0o600)
+
+    @unittest.skipUnless(hasattr(__import__("os"), "symlink"), "symlinks unavailable")
+    def test_database_symlink_is_rejected_when_no_follow_is_unavailable(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        import recon_history
+
+        if hasattr(os, "O_NOFOLLOW"):
+            self.skipTest("O_NOFOLLOW enforces this policy at open time")
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target.sqlite3"
+            link = Path(directory) / "history.sqlite3"
+            target.write_text("", encoding="utf-8")
+            link.symlink_to(target)
+            with self.assertRaisesRegex(OSError, "symlink"):
+                recon_history.record_scan({"host": "example.com"}, str(link))
