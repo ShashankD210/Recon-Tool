@@ -215,10 +215,22 @@ as a compatibility check; the project's declared minimum remains Python 3.10.
 
 The monthly **Software bill of materials** workflow generates a CycloneDX JSON
 inventory for the direct Python runtime requirements and uploads it as a
-30-day GitHub Actions artifact. The SBOM is generated from `requirements.txt`;
-it is not a complete inventory of the Docker base image or operating system
-packages. The separate dependency-audit and container-scan workflows continue
-to perform vulnerability checks.
+30-day GitHub Actions artifact.
+
+The container scan workflow also generates a CycloneDX SBOM from the built
+Docker image, covering operating-system packages and Python libraries, and
+uploads it as a 30-day artifact. For non-pull-request runs, GitHub creates a
+signed build-provenance attestation for that SBOM using the GitHub artifact
+attestation service. The attestation is for the SBOM file, not a published
+container image: this repository currently builds and scans a local CI image
+but does not publish an image to a registry. Verify the downloaded SBOM with
+GitHub CLI using `gh attestation verify image-sbom.cdx.json --repo
+ShashankD210/Recon-Tool` after downloading the attestation subject artifact.
+
+The Python SBOM covers declared runtime requirements; the image SBOM additionally
+covers packages present in the built image. These are inventories, not proof
+that a dependency is safe. The separate dependency-audit and container-scan
+workflows continue to perform vulnerability checks.
 
 The active scanner requires both `--scan-ports` and
 `--i-am-authorized`. The same authorization check is enforced by the Python
