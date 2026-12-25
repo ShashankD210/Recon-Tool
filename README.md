@@ -22,7 +22,14 @@ publicly available information about a domain from well-known public sources.
 | 7 | Common-port TCP connect scan (`--scan-ports`, opt-in) | **Active** |
 
 Active port scanning directly contacts the target host and is gated behind an
-explicit `--i-am-authorized` flag.
+explicit `--i-am-authorized` flag. Loopback, link-local, unspecified,
+multicast, reserved, and other non-global destinations are blocked. Private
+IPv4/IPv6 network targets are blocked by default and require the additional
+`--allow-private-targets` flag. Both flags must be supplied alongside
+`--scan-ports`; the extra flag never overrides the blocked special-purpose
+address classes. DNS answers are checked as a set, so a mixed public/private or
+public/loopback response aborts the active scan rather than silently selecting
+one address.
 
 ## Requirements
 
@@ -87,6 +94,9 @@ python3 recon_tool.py example.com
 
 # Active port scan (requires explicit authorization)
 python3 recon_tool.py 93.184.216.34 --scan-ports --i-am-authorized
+
+# Explicitly allow a private address on an authorized internal network
+python3 recon_tool.py 192.168.1.10 --scan-ports --i-am-authorized --allow-private-targets
 ```
 
 If `--scan-ports` is supplied without `--i-am-authorized`, the tool refuses to

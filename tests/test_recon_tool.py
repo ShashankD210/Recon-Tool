@@ -214,7 +214,7 @@ class ActivePortScannerValidationTests(unittest.TestCase):
         fake_socket = mocked_socket.return_value.__enter__.return_value
         fake_socket.connect_ex.return_value = 0
 
-        result = recon_tool.scan_ports("2001:db8::1", ports={443: "HTTPS"})
+        result = recon_tool.scan_ports("2001:db8::1", ports={443: "HTTPS"}, allow_private=True)
 
         self.assertEqual(result, {443: "HTTPS"})
         mocked_socket.assert_called_once_with(recon_tool.socket.AF_INET6, recon_tool.socket.SOCK_STREAM)
@@ -241,8 +241,82 @@ class ActivePortScannerValidationTests(unittest.TestCase):
         fake_socket.connect_ex.return_value = 0
 
         self.assertEqual(
-            recon_tool.scan_ports("192.0.2.10", ports={80: "HTTP"}),
+            recon_tool.scan_ports("192.0.2.10", ports={80: "HTTP"}, allow_private=True),
             {80: "HTTP"},
         )
         mocked_socket.assert_called_once_with(recon_tool.socket.AF_INET, recon_tool.socket.SOCK_STREAM)
         self.assertEqual(fake_socket.connect_ex.call_args.args[0], ("192.0.2.10", 80))
+
+
+
+class ActiveScanAddressPolicyTests(unittest.TestCase):
+    def test_blocks_loopback_link_local_unspecified_multicast_and_reserved(self):
+        blocked = (
+            "127.0.0.1", "::1", "169.254.10.20", "fe80::1",
+            "0.0.0.0", "::", "224.0.0.1", "ff02::1",
+            "240.0.0.1",
+        )
+        for address in blocked:
+            with self.subTest(address=address):
+                with self.assertRaises(ValueError):
+                    recon_tool.validate_scan_address(address, allow_private=True)
+
+    def test_private_ipv4_and_ipv6_require_explicit_opt_in(self):
+        for address in ("10.1.2.3", "172.16.1.2", "192.168.1.2", "fd12::1"):
+            with self.subTest(address=address):
+                with self.assertRaisesRegex(ValueError, "Private-network"):
+                    recon_tool.validate_scan_address(address)
+                self.assertEqual(
+                    recon_tool.validate_scan_address(address, allow_private=True).compressed,
+                    recon_tool.ipaddress.ip_address(address).compressed,
+                )
+
+    def test_ipv4_mapped_ipv6_cannot_bypass_private_or_loopback_policy(self):
+        with self.assertRaisesRegex(ValueError, "Private-network"):
+            recon_tool.validate_scan_address("::ffff:192.168.1.10")
+        with self.assertRaises(ValueError):
+            recon_tool.validate_scan_address("::ffff:127.0.0.1", allow_private=True)
+
+    def test_public_address_is_allowed_without_private_opt_in(self):
+        self.assertEqual(
+            recon_tool.validate_scan_address("8.8.8.8").compressed, "8.8.8.8"
+        )
+
+    @patch("recon_tool.scan_ports")
+    @patch("recon_tool.get_well_known_files", return_value={})
+    @patch("recon_tool.get_http_info", return_value={})
+    @patch("recon_tool.get_subdomains_crtsh", return_value=[])
+    @patch("recon_tool.get_dns_records", return_value={
+        "A": ["8.8.8.8", "127.0.0.1"], "AAAA": []
+    })
+    @patch("recon_tool.get_whois", return_value={})
+    def test_dns_mixed_public_and_loopback_answers_abort_scan(
+        self, _whois, _dns, _ct, _http, _files, mocked_scan
+    ):
+        with self.assertRaisesRegex(ValueError, "loopback"):
+            recon_tool.run_recon(
+                "example.com", do_port_scan=True, authorized=True
+            )
+        mocked_scan.assert_not_called()
+
+    @patch("recon_tool.scan_ports", return_value={})
+    @patch("recon_tool.get_well_known_files", return_value={})
+    @patch("recon_tool.get_http_info", return_value={})
+    @patch("recon_tool.get_subdomains_crtsh", return_value=[])
+    @patch("recon_tool.get_dns_records", return_value={"A": ["192.168.1.5"], "AAAA": []})
+    @patch("recon_tool.get_whois", return_value={})
+    def test_private_dns_target_requires_and_accepts_explicit_opt_in(
+        self, _whois, _dns, _ct, _http, _files, mocked_scan
+    ):
+        with self.assertRaisesRegex(ValueError, "Private-network"):
+            recon_tool.run_recon(
+                "example.com", do_port_scan=True, authorized=True
+            )
+        mocked_scan.assert_not_called()
+        recon_tool.run_recon(
+            "example.com", do_port_scan=True, authorized=True,
+            allow_private_targets=True,
+        )
+        mocked_scan.assert_called_once_with(
+            "192.168.1.5", allow_private=True
+        )
