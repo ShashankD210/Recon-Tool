@@ -130,7 +130,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def serve(database_path="reports/history.sqlite3", host="127.0.0.1", port=8765):
-    if host not in ("127.0.0.1", "::1", "localhost"):
+    if host != "127.0.0.1":
         raise ValueError("Dashboard must bind to loopback only")
     handler = type("ConfiguredDashboardHandler", (DashboardHandler,), {
         "database_path": Path(database_path),
