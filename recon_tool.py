@@ -222,6 +222,15 @@ def get_dns_records(domain):
 # ---------------------------------------------------------------------------
 # 3. Subdomain discovery via Certificate Transparency (crt.sh)
 # ---------------------------------------------------------------------------
+def is_domain_or_subdomain(candidate, domain):
+    """Return True only for an exact DNS name or a label-boundary suffix."""
+    candidate = candidate.strip().lower().rstrip(".")
+    domain = domain.strip().lower().rstrip(".")
+    if candidate.startswith("*."):
+        candidate = candidate[2:]
+    return candidate == domain or candidate.endswith("." + domain)
+
+
 def get_subdomains_crtsh(domain):
     url = f"https://crt.sh/?q=%25.{domain}&output=json"
     try:
@@ -231,16 +240,10 @@ def get_subdomains_crtsh(domain):
         subs = set()
         for entry in data:
             name_value = entry.get("name_value", "")
-            normalized_domain = domain.rstrip(".").lower()
             for line in name_value.split("\n"):
                 candidate = line.strip().lower().rstrip(".")
-                if candidate.startswith("*."):
-                    candidate = candidate[2:]
-                # Match the exact domain or a true DNS-label suffix, never
-                # an unrelated hostname such as notexample.com.
-                if (candidate == normalized_domain or
-                        candidate.endswith("." + normalized_domain)):
-                    subs.add(candidate)
+                if is_domain_or_subdomain(candidate, domain):
+                    subs.add(candidate.lstrip("*."))
         return sorted(subs)
     except Exception as e:
         return {"error": str(e)}
