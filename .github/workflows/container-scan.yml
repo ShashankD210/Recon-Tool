@@ -1,0 +1,63 @@
+name: Container vulnerability scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "37 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan Docker image for vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: docker build --tag recon-tool:ci .
+      - name: Verify runtime excludes build tooling
+        run: |
+          docker run --rm --entrypoint python recon-tool:ci -c "import importlib.util; assert importlib.util.find_spec('pip') is None; assert importlib.util.find_spec('setuptools') is None"
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@b6643a29fecd7f34b3597bc6acb0a98b03d33ff8 # v0.33.1
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: recon-tool:ci
+          format: json
+          output: trivy-results.json
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+      - name: Enforce vulnerability policy
+        if: always()
+        run: |
+          if [ ! -s trivy-results.json ]; then
+            echo "Trivy did not produce a results file"
+            exit 1
+          fi
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("trivy-results.json").read_text())
+          findings = []
+          for result in report.get("Results") or []:
+              for item in result.get("Vulnerabilities") or []:
+                  if item.get("Severity") in {"HIGH", "CRITICAL"}:
+                      findings.append((item.get("PkgName"), item.get("InstalledVersion"),
+                                       item.get("FixedVersion"), result.get("Target")))
+          for finding in findings:
+              print("HIGH/CRITICAL:", *finding)
+          if findings:
+              raise SystemExit(f"Trivy found {len(findings)} HIGH/CRITICAL vulnerabilities")
+          print("No HIGH/CRITICAL vulnerabilities detected")
+          PY
